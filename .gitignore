@@ -1,0 +1,15 @@
+# 只留在自己電腦的資料夾和檔案，操作台執行時都用不到
+# 規劃文件、製作規則
+/docs/
+/CLAUDE.md
+# 過往備份
+/archive/
+# 設計階段的範本和樣本
+/orb/
+/prototype.html
+/console.html
+/sample-motion.html
+# 測試時自動建立
+/playground/
+
+node_modules/

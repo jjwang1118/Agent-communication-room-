@@ -1,0 +1,70 @@
+/* git block, below the session list */
+#git{flex:0 1 auto;min-height:0;max-height:45%;overflow-y:auto;border-top:1px solid var(--line);padding:8px 10px 10px}
+#git h2{font-size:14px;font-weight:400;color:var(--soft)}
+#gitBody p{margin:0;font-size:14px;overflow-wrap:anywhere}
+#gitBody .block-title{margin-top:8px;color:var(--soft)}
+#gitBody .branch-name{font-size:18px;overflow-wrap:normal}
+#gitBody .soft{color:var(--soft)}
+#gitBody .hash{font-family:var(--mono)}
+#gitBody .doing{color:#ffc878}
+#gitBody .group-name{margin-top:4px;font-size:13px}
+.change-row,.branch-row{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 6px;border:1px solid transparent;border-radius:8px;text-align:left;font-size:14px}
+.change-row:focus-visible,.branch-row:focus-visible{outline-offset:-3px}
+#git [aria-current=true]{border-color:var(--teal)}
+.change-row b{flex:none;font-weight:400;font-size:13px}
+.change-row .file-name{flex:0 1 auto}
+.change-row small{flex:1 100 0;color:var(--soft);font-size:13px}
+.branch-row .tick{flex:none;width:12px;color:var(--green)}
+.branch-row .ellipsis{flex:1}
+.branch-row small{flex:none;color:var(--soft);font-size:13px}
+#git .more{margin-top:4px}
+#gitButton{display:none;position:relative;width:100%;padding:0;font-size:13px}
+#gitButton.dirty::after{content:"";position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:#ffc878}
+body.collapsed #git{padding:8px 6px;overflow:visible}
+body.collapsed #git h2,body.collapsed #gitBody{display:none}
+body.collapsed #gitButton{display:block}
+.add{color:var(--green)}.del{color:var(--red)}.mod{color:var(--violet)}
+
+/* detail screen: covers the main agent and subagent columns */
+#gitDetail{grid-area:1/1;z-index:3;display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+.git-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:4px 18px;min-height:52px;border-bottom:1px solid var(--line)}
+.git-head h2{flex:1 1 200px;overflow-wrap:anywhere}
+.git-body{flex:1;min-height:0;overflow:auto;overflow-anchor:none;padding:0 0 14px}
+.git-note{margin:0;padding:8px 18px;font-size:14px;color:var(--soft)}
+.git-body>button,.log-list>button{margin:8px 18px}
+/* lies over the content, so that nothing moves when it appears */
+.git-body .git-news{position:sticky;top:6px;z-index:1;display:block;height:36px;min-height:36px;margin-block:0 -36px;background:var(--panel);border-color:var(--teal);color:var(--teal);font-size:14px}
+
+.log-list{padding:6px 18px 0}
+.log-list>.git-note{padding-inline:0}
+.log-list>button{margin-inline:0}
+.day{margin:10px 0 4px;font-size:13px;font-weight:400;color:var(--soft)}
+.commit{display:flow-root;position:relative;padding-left:26px}
+.commit::before{content:"";position:absolute;left:4px;top:0;bottom:0;width:2px;background:var(--line)}
+.commit::after{content:"";position:absolute;left:0;top:13px;width:10px;height:10px;border-radius:50%;background:var(--bg);border:2px solid var(--soft)}
+.commit.latest::after{background:var(--teal);border-color:var(--teal)}
+.commit-row{display:block;width:100%;text-align:left;border-color:transparent;padding:6px 10px;white-space:normal;overflow-wrap:anywhere}
+.commit .subject{font-size:15px;margin-right:8px}
+.commit .meta{display:block;font-size:13px;color:var(--soft)}
+.commit .hash{font-family:var(--mono)}
+.tag{display:inline-block;font-size:13px;color:var(--soft);border:1px solid var(--line);border-radius:8px;padding:0 7px;margin-right:4px;overflow-wrap:anywhere}
+.commit-detail{margin:0 10px 10px;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:13px;color:var(--soft)}
+.commit-detail .commit-message{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.commit-detail .git-note{padding:4px 0}
+.commit-file{display:flex;align-items:center;gap:10px;width:100%;min-height:32px;padding:2px 6px;border-color:transparent;border-radius:8px;text-align:left;white-space:normal}
+.commit-file b{flex:none;font-weight:400}
+.commit-file .name{flex:1;overflow-wrap:anywhere;color:var(--ink)}
+.commit-file .counts{flex:none;white-space:nowrap}
+
+.summary{margin:0;padding:10px 18px 2px;font-size:15px}
+.full-path{margin:0;padding:0 18px 4px;font-size:13px;color:var(--soft);overflow-wrap:anywhere}
+.part{margin:0;padding:10px 18px 4px;font-size:14px;font-weight:400;color:var(--soft)}
+.code{margin-top:6px;font:14px/1.5 var(--mono)}
+.code .line{padding:0 18px 0 36px;text-indent:-18px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft)}
+.code .line.plus{color:var(--green);background:rgba(127,214,160,.1)}
+.code .line.minus{color:var(--red);background:rgba(255,133,148,.1)}
+.code .gap{padding:4px 18px;color:var(--soft);border-block:1px solid var(--line);margin:4px 0}
+
+@media(max-width:1000px){
+  #gitDetail .git-head,#gitDetail .log-list{padding-inline:12px}
+}

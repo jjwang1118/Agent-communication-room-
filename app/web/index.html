@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 操作台</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/chat.css">
+<link rel="stylesheet" href="/git.css">
+<link rel="stylesheet" href="/files.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<aside id="side" aria-label="session 清單">
+  <div class="side-top">
+    <button type="button" id="projectButton" aria-haspopup="menu" aria-expanded="false"><span id="projectName" class="ellipsis"></span><span id="projectInitial" aria-hidden="true"></span><span class="gold" id="projectAlert" role="img" aria-label="別的專案在等你回應" hidden></span><span aria-hidden="true">▾</span></button>
+    <button type="button" id="newWork" title="之後才會開放" aria-label="開始新的工作" disabled>＋<span class="label"> 開始新的工作</span></button>
+  </div>
+  <div class="side-head"><input id="search" type="search" placeholder="搜尋 session" aria-label="搜尋 session" autocomplete="off"><button type="button" id="collapse"></button></div>
+  <div id="sessions"></div>
+  <section id="git" aria-label="Git"></section>
+  <div id="usage" role="group" aria-label="使用量"></div>
+</aside>
+<div id="work">
+  <header id="header"></header>
+  <div id="view">
+    <main>
+      <div id="agents">
+        <section id="L" aria-label="主 agent"></section>
+        <section id="M" aria-label="subagent"></section>
+      </div>
+      <div id="start" role="region" aria-label="開始新的工作" hidden></div>
+      <div id="gitDetail" role="region" aria-label="詳細畫面" hidden></div>
+      <div id="term" role="region" aria-label="終端機"></div>
+      <div class="right">
+        <section id="comm" aria-label="溝通"></section>
+        <div id="files" role="region" aria-label="修改檔案"></div>
+      </div>
+    </main>
+  </div>
+  <p id="note" role="status"></p>
+</div>
+<div id="menuShade" hidden></div>
+<div id="projectMenu" role="menu" aria-label="專案" hidden></div>
+</body>
+</html>

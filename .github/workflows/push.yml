@@ -1,0 +1,65 @@
+name: CI
+on: [push]
+
+# 只需要讀取程式，不給其他權限
+permissions:
+  contents: read
+
+jobs:
+  CLAUDE-connect:
+    # 雲端沒有登入 Claude Code，這裡用假的 Claude 檢查連線的程式。
+    # 真的連線在自己的電腦上測：node app/test/connect-local.mjs
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: CLAUDE-detect
+        if: ${{ !cancelled() }}
+        run: node --test app/test/control.test.mjs app/test/control-server.test.mjs
+
+  no-error:
+    # 每個檔案都沒有寫錯，而且操作台可以啟動、提供畫面
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: syntax
+        run: node app/test/syntax.mjs
+      - name: can-used
+        if: ${{ !cancelled() }}
+        run: node --test app/test/launch.test.mjs app/test/server.test.mjs app/test/update.test.mjs
+
+  all-module-fun:
+    # 每個模塊的功能；終端機還沒做，先不用
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: git
+        if: ${{ !cancelled() }}
+        run: node --test app/test/git.test.mjs
+      - name: show-repo
+        if: ${{ !cancelled() }}
+        run: node --test app/test/sessions.test.mjs
+      - name: main_sub-agent
+        if: ${{ !cancelled() }}
+        run: node --test app/test/transcript.test.mjs app/test/subagents.test.mjs app/test/log-groups.test.mjs app/test/step-detail.test.mjs app/test/motion.test.mjs
+      - name: agents-user-talkroom
+        if: ${{ !cancelled() }}
+        run: node --test app/test/chat.test.mjs app/test/messages.test.mjs app/test/markdown.test.mjs
+      # 在 playground 建立真的檔案來測，不會動到專案的程式
+      - name: Doc-review
+        if: ${{ !cancelled() }}
+        run: node --test app/test/files.test.mjs app/test/files-fixes.test.mjs app/test/files-random.test.mjs app/test/files-recover.test.mjs app/test/restore.test.mjs
+      - name: usage
+        if: ${{ !cancelled() }}
+        run: node --test app/test/usage.test.mjs

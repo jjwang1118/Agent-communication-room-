@@ -1,0 +1,113 @@
+/* the chat column: messages, cards that wait for you, and the message box */
+main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;align-content:stretch;overflow:hidden;container-type:inline-size}
+.comm-head{flex-wrap:wrap;justify-content:space-between;align-content:center;gap:4px 8px;overflow:hidden auto}
+.filter{display:flex;flex-wrap:wrap;gap:6px}
+.filter button{min-height:36px;padding:0 10px;font-size:14px}
+.filter button[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
+.chat-wrap{position:relative;display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--line)}
+.chat{flex:1;min-height:0;overflow:hidden auto;overflow-anchor:none;padding:8px 14px 12px}
+.chat:focus-visible{outline-offset:-3px}
+.chat-new{right:10px;bottom:8px}
+.chat-earlier{display:block;margin:0 auto 8px;min-height:36px;font-size:14px}
+.chat-note{margin:16px 0;text-align:center;font-size:14px;color:var(--soft)}
+.chat-typing{margin:8px 0 0;font-size:13px;color:var(--violet);overflow-wrap:anywhere}
+.chat-typing p{margin:0}
+.chat-typing .sub{color:#8fb8f5}
+.chat-list{display:flex;flex-direction:column;gap:12px}
+.item{display:flex;flex-direction:column;align-items:flex-start;flex:none}
+.item p{margin:0}
+.item.me{align-items:flex-end}
+.item.date,.item.line{align-items:center;text-align:center;font-size:13px;color:var(--soft);overflow-wrap:anywhere}
+.item.line.bad{color:var(--red)}
+.who{font-size:13px;color:var(--soft);margin-bottom:2px!important;max-width:100%;overflow-wrap:anywhere}
+.bubble{max-width:90%;padding:9px 14px;border-radius:14px;background:#2b2142;font-size:15px;min-width:0;overflow:clip}
+/* a table gets all the width there is */
+.bubble:has(.table-wrap){max-width:100%}
+.me .bubble{background:#1c4348}
+/* its light is on the way; an outline changes no size */
+.flying .bubble{outline:1px solid var(--teal)}
+.bubble.sub{background:#1b3d6b}
+.bubble-note{color:var(--soft)}
+.bubble-note.bad{color:var(--red)}
+.msg-clip{max-height:320px;overflow:clip}
+.msg-clip.short{max-height:96px}
+.msg-clip.open{max-height:none}
+.msg-clip.open+.more-full{position:sticky;bottom:6px;z-index:1}
+.msg-clip.tall{mask-image:linear-gradient(#000 calc(100% - 56px),transparent)}
+.bubble .more-full,.result-card .more-full{background:var(--bg)}
+.under{margin-top:3px!important;font-size:13px;color:var(--soft);text-align:right;overflow-wrap:anywhere}
+.under.failed{color:var(--red);display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px}
+.under.failed span{flex:1 0 100%}
+.retry-send{min-height:30px;font-size:13px;color:var(--ink)}
+.ask-caution{color:#ffc878;font-weight:700}
+.ask-said,.ask-label2,.ask-hint{color:var(--soft);font-size:13px}
+.ask-hint{flex:1 0 100%}
+.ask-card p{margin:0}
+.ask-yes:disabled{opacity:.4}
+.result-card{align-self:stretch;border:1px solid var(--line);border-radius:12px;padding:9px 12px;background:var(--bg);font-size:14px}
+.result-only{margin-top:6px!important;font-size:12px;color:var(--soft)}
+
+/* waiting for you */
+.item.waits{align-items:stretch}
+.ask-card{display:flex;flex-direction:column;gap:8px;border:2px solid #ffc878;border-radius:14px;padding:10px 12px;background:var(--bg);font-size:14px;overflow-wrap:anywhere}
+.ask-head{font-weight:700;color:#ffc878}
+.ask-title{font-size:15px}
+.ask-file{font:12.5px/1.4 var(--mono);color:var(--soft)}
+.ask-warning,.ask-error{color:var(--red)}
+.ask-error:empty{display:none}
+.ask-command,.ask-detail{margin:0;max-height:220px;overflow:auto;background:#1a1626;border-radius:8px;padding:8px 10px;font:13px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+/* shown in the order it will run, whatever direction marks it holds */
+.ask-command{direction:ltr;unicode-bidi:bidi-override;flex:none}
+.ask-detail{flex:none}
+.ask-detail .add{color:var(--teal)}.ask-detail .gone{color:var(--red)}
+.ask-toggle{align-self:flex-start;border:0;padding:0;min-height:28px;color:var(--teal);font-size:14px}
+.ask-row{display:flex;flex-wrap:wrap;gap:8px}
+.ask-row button,.ask-send,.ask-answer{flex:1 1 100px;min-height:40px;font-size:14px;white-space:normal}
+.ask-send,.ask-answer{flex:none}
+.ask-yes{background:var(--teal);border-color:var(--teal);color:#0d2826;font-weight:700}
+.ask-note,.ask-own{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:7px 10px;font-size:14px;resize:vertical}
+.ask-question{margin:0;padding:0;border:0;display:flex;flex-direction:column;gap:6px}
+.ask-question legend{padding:0;margin-bottom:6px;font-size:15px}
+.ask-option{display:grid;grid-template-columns:14px minmax(0,1fr);gap:2px 8px;align-items:center;width:100%;min-height:40px;padding:6px 10px;text-align:left;white-space:normal}
+.ask-mark{width:12px;height:12px;border-radius:50%;border:2px solid var(--soft)}
+.ask-option[aria-pressed=true]{border-color:var(--teal);background:#1c3338}
+.ask-option[aria-pressed=true] .ask-mark{background:var(--teal);border-color:var(--teal)}
+.multi .ask-mark{border-radius:3px}
+.ask-desc{grid-column:2;font-size:13px;color:var(--soft)}
+.sending{opacity:.6}
+
+/* the message box */
+.composer{border-top:1px solid var(--line);padding:8px 14px 10px;min-height:0}
+.composer-why{margin:0;font-size:14px;color:var(--soft)}
+.composer-body{position:relative;display:flex;flex-direction:column;gap:6px}
+.pending-bar{width:100%;min-height:32px;margin-bottom:6px;border-color:#ffc878;color:#ffc878;font-size:14px;white-space:normal}
+.to-button{align-self:flex-start;max-width:100%;min-height:30px;padding:0 10px;font-size:13px;color:var(--soft);overflow:hidden;text-overflow:ellipsis}
+.message{display:block;width:100%;min-height:40px;resize:none;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:8px 12px;font-size:15px;line-height:22px}
+.relay,.composer-error,.confirm p{margin:0;font-size:13px;color:var(--soft)}
+.composer-error{color:var(--red)}
+.composer-row{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.composer-row button{min-height:38px;font-size:14px}
+.send{background:var(--teal);border-color:var(--teal);color:#0d2826;font-weight:700;min-width:76px}
+.confirm{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;border:1px solid #ffc878;border-radius:12px;padding:8px}
+.confirm p{flex:1 0 100%;color:var(--ink)}
+.confirm button{min-height:34px;font-size:14px}
+.cmd-menu{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:5;max-height:min(360px,48vh);overflow:hidden auto;padding:6px;background:var(--panel);border:1px solid var(--violet);border-radius:12px}
+.cmd-title{margin:4px 8px;font-size:13px;color:var(--soft)}
+.cmd-item{display:block;width:100%;min-height:36px;padding:4px 8px;border-color:transparent;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.cmd-item[aria-selected=true]{border-color:var(--teal)}
+.cmd-name{font-family:var(--mono);font-size:14px;color:var(--teal);margin-right:8px}
+.cmd-label{font-size:14px}
+.cmd-desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12.5px;color:var(--soft)}
+.cmd-check{display:inline-block;width:16px;color:var(--teal)}
+.cmd-more{font-size:13px;color:var(--soft)}
+.to-menu{width:min(260px,calc(100vw - 16px))}
+.to-menu .menu-item{min-height:40px}
+
+/* a narrow column */
+@container (max-width:290px){
+  .comm-head,.chat,.composer{padding-inline:10px}
+  .comm-head h2{font-size:16px}
+  .filter{gap:4px}
+  .filter button{font-size:13px;padding:0 7px;min-height:32px}
+}
+@media(max-width:1000px){main #comm{grid-template-rows:auto minmax(0,1fr) auto}.comm-head{min-height:52px}}
