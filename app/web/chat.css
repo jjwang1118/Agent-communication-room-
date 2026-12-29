@@ -81,7 +81,13 @@ main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;a
 .composer-why{margin:0;font-size:14px;color:var(--soft)}
 .composer-body{position:relative;display:flex;flex-direction:column;gap:6px}
 .pending-bar{width:100%;min-height:32px;margin-bottom:6px;border-color:#ffc878;color:#ffc878;font-size:14px;white-space:normal}
-.to-button{align-self:flex-start;max-width:100%;min-height:30px;padding:0 10px;font-size:13px;color:var(--soft);overflow:hidden;text-overflow:ellipsis}
+.composer-top{display:flex;flex-wrap:wrap;gap:6px}
+.to-button,.mode-button{max-width:100%;min-height:30px;padding:0 10px;font-size:13px;color:var(--soft)}
+.to-button{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* never cut short: it goes to the next line instead */
+.mode-button{white-space:normal}
+.mode-button.auto{border-color:var(--teal);color:var(--teal)}
+.mode-button.auto:hover{border-color:var(--teal)}
 .message{display:block;width:100%;min-height:40px;resize:none;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:8px 12px;font-size:15px;line-height:22px}
 .relay,.composer-error,.confirm p{margin:0;font-size:13px;color:var(--soft)}
 .composer-error{color:var(--red)}
@@ -102,6 +108,9 @@ main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;a
 .cmd-more{font-size:13px;color:var(--soft)}
 .to-menu{width:min(260px,calc(100vw - 16px))}
 .to-menu .menu-item{min-height:40px}
+.mode-menu{width:min(380px,calc(100vw - 16px))}
+.mode-menu .menu-item{grid-template-columns:16px minmax(0,1fr);min-height:40px;white-space:normal}
+.mode-desc{grid-area:2/2;font-size:13px;color:var(--soft)}
 
 /* a narrow column */
 @container (max-width:290px){

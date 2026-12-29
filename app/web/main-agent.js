@@ -3,6 +3,7 @@ import { $, el, button, setText, setAttr } from './dom.js'
 import { BIG } from './orb.js'
 import { agentState, glimpse, turnTimes, span } from './plain-tool.js'
 import { createLog } from './log-view.js'
+import { openStream } from './stream.js'
 import { addBall, addWriter } from './orbs.js'
 
 const NO_LOG = '讀不到這個 session 的紀錄'
@@ -74,7 +75,7 @@ export function render() {
 }
 
 function connect(mine) {
-  const source = new EventSource(`/api/session/${mine.id}/events${mine.after && `?after=${mine.after}`}`)
+  const source = openStream('main', mine.id, { after: mine.after })
   mine.source = source
   source.onmessage = event => {
     if (view !== mine || mine.source !== source) return // left over from another session
@@ -83,7 +84,7 @@ function connect(mine) {
     log.receive(message)
     listener(mine.id, message)
   }
-  // the browser retries by itself unless the server refused; then try again shortly
+  // it goes on by itself unless the server refused; then try again shortly
   source.onerror = () => {
     if (view !== mine) return
     listener(mine.id, { lost: true }) // what comes back after this is not news

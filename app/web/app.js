@@ -10,6 +10,7 @@ import * as files from './files.js'
 import * as git from './git.js'
 import * as usage from './usage.js'
 import * as terminal from './terminal.js'
+import * as streams from './stream.js'
 import * as start from './start.js'
 
 const BLOCKS = [switcher, sessions, header, mainAgent, subagent, communication, files, git, usage, terminal, start]
@@ -20,7 +21,7 @@ function loadPicks() {
 
 const app = {
   data: null, // latest snapshot from the server
-  settings: { project: null, all: false, collapsed: false, terminal: false, filesOpen: false },
+  settings: { project: null, all: false, collapsed: false, terminal: false, terminalHeight: 200, shell: 'cmd', filesOpen: false },
   chosen: false, // the project is settled and no longer follows the most recent one
   last: loadPicks(), // project key ('*' for all) -> session picked there; survives a reload
 
@@ -98,13 +99,15 @@ function connect() {
   events = new EventSource('/api/events')
   events.onmessage = event => { $('note').textContent = ''; receive(JSON.parse(event.data)) }
   events.addEventListener('version', event => updated(event.data))
-  events.addEventListener('hello', event => { communication.connected(event.data); git.connected(event.data) })
+  events.addEventListener('hello', event => { streams.connected(event.data); communication.connected(event.data); git.connected(event.data); terminal.connected(event.data) })
+  events.addEventListener('stream', event => streams.message(JSON.parse(event.data)))
+  events.addEventListener('term', event => terminal.message(JSON.parse(event.data)))
   events.addEventListener('files', event => files.changed(JSON.parse(event.data)))
   events.addEventListener('git', event => git.overview(JSON.parse(event.data)))
   events.addEventListener('chat', event => communication.chat(JSON.parse(event.data)))
   events.addEventListener('live', event => communication.live(JSON.parse(event.data)))
   events.onopen = () => { $('note').textContent = '' }
-  events.onerror = () => { $('note').textContent = '和程式的連線中斷了。如果一直沒有恢復，請關閉視窗，再雙擊一次 start.cmd。' }
+  events.onerror = () => { streams.disconnected(); terminal.disconnected(); $('note').textContent = '和程式的連線中斷了。如果一直沒有恢復，請關閉視窗，再雙擊一次 start.cmd。' }
 }
 // The program was updated: show the new one in this same window, but never while you are typing or selecting.
 // A search does not hold it back, nor a message left in the box: that one is still there afterwards.

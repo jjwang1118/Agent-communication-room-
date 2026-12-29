@@ -16,13 +16,19 @@ import { createFiles } from './files.mjs'
 import { createRestore, createUndo, Kept } from './restore.mjs'
 import { createUsage, usageFolder } from './usage.mjs'
 import { readVersion, startNext, takeOver } from './update.mjs'
+import { createTerminals } from './terminal.mjs'
+import { carried } from './stream-carried.mjs'
+import { openInBrowser, webAddress } from './open-link.mjs'
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web')
 const SESSION_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(events|steps|step\/(\d{1,9})(\/detail)?)$/i
 const SUBAGENT_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/agents\/(events|show|([\w-]{1,80})\/(steps|step\/(\d{1,9})(\/detail)?))$/i
-const CONTROL_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(send|model|answer|interrupt)$/i
+const CONTROL_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(send|model|mode|answer|interrupt)$/i
 // bytes; a message of 100,000 characters can take four each, and some more when escaped
-const BODY_MAX = { send: 700000, model: 2000, answer: 100000, interrupt: 100 }
+const BODY_MAX = { send: 700000, model: 2000, mode: 200, answer: 100000, interrupt: 100 }
+const TERM_PATH = /^\/api\/term\/(watch|create|close|rename|input|resize|clear|ack)$/
+const STREAM_PATH = /^\/api\/stream\/(open|close)$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
 const HEADERS = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -36,7 +42,7 @@ function same(a, b) {
   return x.length === y.length && crypto.timingSafeEqual(x, y)
 }
 
-export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, graceMs = Math.max(idleMs, 30000), pollMs = 2000, onIdle = () => {}, onVersion = () => {}, wantedPort = 0, token = crypto.randomBytes(32).toString('hex'), storeOptions = {}, controlOptions = {}, gitOptions = {}, usageOptions = null, version = readVersion(), editRoot = process.env.AGENT_CONSOLE_EDIT_ROOT }) {
+export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, graceMs = Math.max(idleMs, 30000), pollMs = 2000, onIdle = () => {}, onVersion = () => {}, wantedPort = 0, token = crypto.randomBytes(32).toString('hex'), storeOptions = {}, controlOptions = {}, gitOptions = {}, usageOptions = null, version = readVersion(), editRoot = process.env.AGENT_CONSOLE_EDIT_ROOT, terminalOptions = {}, openLink = openInBrowser }) {
   let reported = readVersion()
   const settings = createSettings(dir)
   const clients = new Set()
@@ -62,6 +68,13 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     },
     send: (res, data) => res.write(`event: git\ndata: ${data}\n\n`),
     ...gitOptions,
+  })
+  const terminals = createTerminals({
+    clients,
+    // the folder comes from the list here, never from the page
+    projectFolder: key => store.snapshot(settings.value.opened).projects.find(p => p.key === key)?.folder ?? null,
+    defaultKind: () => settings.value.shell,
+    ...terminalOptions,
   })
   const undo = createUndo(dir)
   const files = createFiles({ store, claudeDir, dir, git, undo, control, editRoot })
@@ -92,8 +105,8 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     }
   }
   const state = () => {
-    const { project, all, collapsed, terminal, filesOpen } = settings.value
-    return JSON.stringify({ ...store.snapshot(settings.value.opened, control.status), usage: usage?.view(), settings: { project, all, collapsed, terminal, filesOpen } })
+    const { project, all, collapsed, terminal, terminalHeight, shell, filesOpen } = settings.value
+    return JSON.stringify({ ...store.snapshot(settings.value.opened, control.status), usage: usage?.view(), settings: { project, all, collapsed, terminal, terminalHeight, shell, filesOpen } })
   }
   // the chat of one session, to the windows that are looking at it, when it has changed
   function sendChat(res) {
@@ -142,6 +155,8 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     idleTimer = setTimeout(async () => {
       if (control.active()) return countdown(Math.min(ms, 1000))
       await control.closeAll()
+      if (clients.size) return
+      await terminals.shutdown()
       if (!clients.size) onIdle()
     }, ms)
   }
@@ -180,13 +195,48 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: '內容的格式不對' })
     try {
       const done = what === 'send' ? await control.send(id, body) : what === 'model' ? await control.setModel(id, body)
+        : what === 'mode' ? await control.setMode(id, body)
         : what === 'answer' ? control.answer(id, body) : await control.interrupt(id)
       reply(200, done)
     } catch (error) {
       // nothing of the request goes into the message
-      if (error instanceof Refused) reply(error.status, { error: error.message })
+      if (error instanceof Refused) reply(error.status, { error: error.message, ...error.extra })
       else reply(500, { error: '程式出錯了，沒有送出' })
     }
+  }
+
+  // the page names a project, a kind and a terminal, never a folder or a program
+  async function terminalAction(req, res, what) {
+    let body
+    // a paste comes in pieces of at most 100,000 characters
+    try { body = await readBody(req, 700000) } catch { return send(res, 400) }
+    const client = [...clients].find(c => c.conn === body?.conn)
+    if (!client) return send(res, 409)
+    const { status, value } = await terminals.act(client, what, body)
+    send(res, status, value ? JSON.stringify(value) : '', 'application/json')
+  }
+
+  // the logs a window reads, carried on its events connection: one of each channel at a time
+  async function streamAction(req, res, what) {
+    let body
+    try { body = await readBody(req, 8192) } catch { return send(res, 400) }
+    const { conn, channel, sub, session, show = '', after = '' } = body ?? {}
+    if (!['main', 'agents'].includes(channel) || typeof sub !== 'string' || !/^[\w-]{1,40}$/.test(sub)) return send(res, 400)
+    if (what === 'open' && ![session, show, after].every(v => typeof v === 'string')) return send(res, 400)
+    const client = [...clients].find(c => c.conn === conn)
+    if (!client) return send(res, 409)
+    const old = client.streams.get(channel)
+    if (what === 'close') {
+      if (old?.sub === sub) { old.end(); client.streams.delete(channel) }
+      return send(res, 204)
+    }
+    if (!UUID.test(session) || !store.transcript(session)) return send(res, 404)
+    old?.end()
+    const stream = carried(client, sub)
+    client.streams.set(channel, stream)
+    send(res, 204)
+    if (channel === 'main') transcripts.stream(session, stream, after)
+    else subagents.stream(session, stream, show, after)
   }
 
   // the page names a session and a file from its list, never a path
@@ -250,6 +300,14 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     return found ? send(res, 200, JSON.stringify(found), 'application/json') : send(res, 404)
   }
 
+  // The terminal draws with styles of its own making; a number used once lets those through and no others.
+  function page(res, content) {
+    const nonce = crypto.randomBytes(16).toString('base64')
+    res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': HEADERS['Content-Security-Policy'].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`) })
+    res.end(content.replaceAll('__NONCE__', nonce))
+  }
+
   async function handle(req, res) {
     if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 403)
     const [rawPath, query = ''] = req.url.split(/\?(.*)/s)
@@ -266,6 +324,16 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
 
     if (req.method === 'POST') {
       if (req.headers.origin !== `http://127.0.0.1:${port}`) return send(res, 403)
+      const carry = STREAM_PATH.exec(pathname)
+      if (carry) return streamAction(req, res, carry[1])
+      // a web address Ctrl+clicked in a terminal
+      if (pathname === '/api/open-link') {
+        let address
+        try { address = webAddress((await readBody(req, 16384))?.url) } catch {}
+        if (!address) return send(res, 400)
+        openLink(address)
+        return send(res, 204)
+      }
       if (pathname === '/api/open-folder') return openFolder(res)
       if (pathname === '/api/settings') {
         try { settings.update(await readBody(req)) } catch { return send(res, 400) }
@@ -284,6 +352,8 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
       if (fileWhat) return fileAction(req, res, fileWhat[1])
       const action = CONTROL_PATH.exec(pathname)
       if (action) return act(req, res, action[1], action[2])
+      const terminal = TERM_PATH.exec(pathname)
+      if (terminal) return terminalAction(req, res, terminal[1])
       // which session this window is looking at
       if (pathname === '/api/watch') {
         let body
@@ -316,12 +386,14 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     if (pathname === '/api/events') {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8' })
       res.conn = crypto.randomUUID()
+      res.streams = new Map() // channel -> the log stream carried on this connection
       res.write(`retry: 1000\nevent: version\ndata: ${version}\n\nevent: hello\ndata: ${res.conn}\n\ndata: ${state()}\n\n`)
       clients.add(res)
       clearTimeout(idleTimer)
       windows()
       res.on('close', () => {
         clients.delete(res)
+        for (const stream of res.streams.values()) stream.end()
         git.unwatch(res)
         if (closed) return
         windows()
@@ -344,10 +416,14 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     if (agents) return subagentData(res, agents[1], agents[2], agents[3], agents[4], agents[5], agents[6], new URLSearchParams(query))
     const session = SESSION_PATH.exec(pathname)
     if (session) return sessionData(req, res, session[1], session[2], session[3], session[4], new URLSearchParams(query))
-    const file = path.join(WEB, pathname === '/' ? 'index.html' : pathname)
-    const type = TYPES[path.extname(file)]
-    if (!type || !file.startsWith(WEB + path.sep)) return send(res, 404)
-    try { send(res, 200, await fs.promises.readFile(file), type) } catch { send(res, 404) }
+    const vendor = terminals.vendor(pathname)
+    const file = vendor ? vendor.file : path.join(WEB, pathname === '/' ? 'index.html' : pathname)
+    const type = vendor ? vendor.type : TYPES[path.extname(file)]
+    if (!type || (!vendor && !file.startsWith(WEB + path.sep))) return send(res, 404)
+    let content
+    try { content = await fs.promises.readFile(file) } catch { return send(res, 404) }
+    if (file === path.join(WEB, 'index.html')) return page(res, String(content))
+    send(res, 200, content, type)
   }
 
   const server = http.createServer((req, res) => { handle(req, res).catch(() => { if (!res.headersSent) send(res, 500); else res.end() }) })
@@ -365,12 +441,14 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
       })
     }),
     version, // what open windows show
+    terminals,
     address: () => server.address(),
     control,
     drop: () => { for (const res of clients) res.destroy(); transcripts.drop(); subagents.drop() }, // tests: a lost connection
     close: () => {
       closed = true
       control.close()
+      terminals.close()
       usage?.close()
       git.close()
       for (const timer of [pushTimer, idleTimer, pollTimer, flushTimer]) clearTimeout(timer)
@@ -401,12 +479,12 @@ async function main() {
     if (readJson(info)?.pid === process.pid) { try { fs.unlinkSync(info) } catch {} }
     process.exit(0)
   }
-  const open = async (wantedPort, token, version) => {
+  const open = async (wantedPort, token, version, identity) => {
     app = createApp({
       claudeDir: process.env.AGENT_CONSOLE_CLAUDE_DIR || path.join(os.homedir(), '.claude'),
       // a made-up data folder is a test: the real account is left alone
       usageOptions: process.env.AGENT_CONSOLE_CLAUDE_DIR ? null : {},
-      dir, idleMs: Number(process.env.AGENT_CONSOLE_IDLE_MS) || 60000, onIdle: stop, onVersion: update, wantedPort, token, version,
+      dir, idleMs: Number(process.env.AGENT_CONSOLE_IDLE_MS) || 60000, onIdle: stop, onVersion: update, wantedPort, token, version, terminalOptions: { identity },
     })
     const port = await app.listen()
     writeJson(info, { pid: process.pid, port, token: app.token })
@@ -416,17 +494,17 @@ async function main() {
   async function update() {
     // taken-over sessions finish first and are ended normally
     await handOver(app.control)
-    const { port } = app.address(), { token, version } = app
+    const { port } = app.address(), { token, version } = app, terminal = app.terminals.identity()
     let closed = false
     try {
-      await startNext(fileURLToPath(import.meta.url), { port, token }, () => { closed = true; app.close() })
+      await startNext(fileURLToPath(import.meta.url), { port, token, terminal }, () => { closed = true; app.close() })
       process.exit(0)
     } catch {
-      if (closed) await open(port, token, version).catch(() => process.exit(1))
+      if (closed) await open(port, token, version, terminal).catch(() => process.exit(1))
       else app.control.thaw()
     }
   }
-  await open(next?.port, next?.token)
+  await open(next?.port, next?.token, undefined, next?.terminal)
   next?.done()
 }
 

@@ -37,6 +37,6 @@ export async function takeOver() {
   process.stdout.write('loaded\n')
   let text = ''
   for await (const data of process.stdin) text += data
-  const { port, token } = JSON.parse(text)
-  return { port, token, done: () => process.stdout.write('listening\n') }
+  const { port, token, terminal } = JSON.parse(text)
+  return { port, token, terminal, done: () => process.stdout.write('listening\n') }
 }

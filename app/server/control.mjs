@@ -12,10 +12,13 @@ import { toolArgs } from './transcript.mjs'
 import { plainTool } from '../web/plain-tool.js'
 import { otherCommands, parseCommand, knownCommand } from '../web/command-list.js'
 import { relayText } from '../web/chat.js'
+import { isMode, modeName } from '../web/modes.js'
 import { reveal, commandWarnings } from '../web/card-checks.js'
 
 export const TEXT_LIMIT = 100000
 const NOTES = 100, OUTBOX = 40, DETAIL = 20000, LIVE = 200000
+// switches this close together leave one line in the chat
+const MODE_LINE_GAP = 2000
 // longer than this is not offered for allowing; an allow this soon after another answer was aimed at something else
 const CARD_MAX = 200000, ALLOW_GAP = 300
 const UNREADABLE = '內容太長或看不懂，不能從這裡允許'
@@ -30,6 +33,8 @@ export const WHY = {
   ended: 'session 程序結束了',
   updating: '程式正在更新，請稍候再送一次',
   unsure: '暫時無法確認這個 session 是否開在別的視窗，請再試一次',
+  mode: '確認不了模式，已經停下來',
+  unswitched: '模式沒有換成功',
 }
 const UNRESOLVED = new Set(['opening', 'sent', 'queued', 'read'])
 
@@ -138,23 +143,31 @@ export function answersFor(questions, answers) {
 }
 
 export function createControl({ store, dir, claude, spawn = nodeSpawn, env = process.env, idleMs = 120000, noWindowMs = 30 * 60000,
-  killMs = 10000, initMs = 60000, onChange = () => {}, onLive = () => {}, onRateLimit = () => {} }) {
+  killMs = 10000, initMs = 60000, modeMs = 30000, onChange = () => {}, onLive = () => {}, onRateLimit = () => {} }) {
   const records = new Map() // session id -> what is known about it, with or without a process
   const commandsFile = path.join(dir, 'commands.json')
   const own = new Set() // pids of the processes started here
+  // the modes picked here, by session: Claude Code forgets them on every --resume
+  const modesFile = path.join(dir, 'modes.json'), saved = readJson(modesFile)
+  const choices = new Map(Object.entries(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}).filter(([, mode]) => isMode(mode)))
+  let picks = 0, stamped = 0
+  // only ever goes up, also across a restart: the page tells an older view from a newer one by it
+  const stamp = () => stamped = Math.max(Date.now(), stamped + 1)
   let frozen = false, windows = 0, awayTimer = null, closed = false
   let away = false // no window for so long that nothing is asked any more
 
   function record(id) {
     let r = records.get(id)
     if (!r) records.set(id, r = { id, proc: null, starting: null, outbox: [], cards: [], notes: [], seen: new Set(), events: new Set(),
-      commands: null, models: null, model: '', fullModel: '', replied: 0, chain: Promise.resolve(), running: false, tasks: 0, names: new Map(), live: null, liveSeq: 0, turnAt: 0, leaving: false, idle: null, released: 0, stopped: '' })
+      commands: null, models: null, model: '', fullModel: '', replied: 0, chain: Promise.resolve(), running: false, tasks: 0, names: new Map(), live: null, liveSeq: 0, turnAt: 0, leaving: false, idle: null, released: 0, stopped: '',
+      // the mode Claude Code says is in use; what was picked is in `choices`
+      mode: '', modeRev: 0, switching: null, kept: '', picked: 0, pickedWhileOpening: false, modeLine: null, planAllowed: false, unswitched: 0, looking: null, resend: false, modeRefused: '', openedWith: '' })
     return r
   }
   const session = id => store.snapshot().sessions.find(s => s.id === id)
   const changed = r => { settle(r); onChange(r.id) }
   const busy = r => r.running || r.outbox.some(m => UNRESOLVED.has(m.state))
-  const active = r => !!r.starting || (!!r.proc && (busy(r) || r.tasks > 0 || r.cards.length > 0))
+  const active = r => !!r.starting || (!!r.proc && (busy(r) || r.tasks > 0 || r.cards.length > 0 || !!r.switching))
   const held = r => !!r && (!!r.proc || !!r.starting)
 
   function note(r, kind, text) {
@@ -225,7 +238,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
   }
 
   function fail(r, reason, which = () => true) {
-    for (const m of r.outbox) if (UNRESOLVED.has(m.state) && which(m)) Object.assign(m, { state: 'failed', reason })
+    for (const m of r.outbox) if (UNRESOLVED.has(m.state) && which(m)) Object.assign(m, { state: 'failed', reason, ...(m.state === 'read' && { begun: true }) })
   }
 
   function gone(r, p) {
@@ -243,7 +256,9 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     if (r.cards.length) { r.cards.length = 0; note(r, 'done', '已經不需要處理') }
     // what was not written to it yet goes to the next one instead
     fail(r, r.stopped || (r.leaving ? WHY.elsewhere : WHY.ended), m => m.state !== 'opening')
-    r.model = r.fullModel = ''
+    r.model = r.fullModel = r.mode = ''
+    r.modeRev = stamp()
+    r.planAllowed = false
     r.leaving = false
     onLive(r.id, null)
     onChange(r.id)
@@ -265,7 +280,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     }
     const agent = str(request.agent_id)
     if (agent) card.who = r.names.get(agent) || store.tracker(r.id).list.find(a => a.id === agent)?.name || 'subagent'
-    r.cards.push({ ...card, id: crypto.randomUUID(), request: id, input: request.input, t: Date.now() })
+    r.cards.push({ ...card, id: crypto.randomUUID(), request: id, input: request.input, t: Date.now(), ...(request.tool_name === 'ExitPlanMode' && { exitsPlan: true }) })
     changed(r)
   }
 
@@ -352,12 +367,15 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     if (m.type === 'system') {
       if (m.subtype === 'init') {
         if (m.apiKeySource !== 'none') return fatal(r, p, WHY.billing)
+        reported(r, m.permissionMode)
+        r.planAllowed = false
         r.running = true
         r.turnAt = Date.now()
         if (str(m.model)) r.fullModel = m.model
         if (Array.isArray(m.terminal_slash_commands) && r.commands) r.commands = otherCommands(r.commands.map(c => ({ ...c })), m.terminal_slash_commands)
         return changed(r)
       }
+      if (m.subtype === 'status' && reported(r, m.permissionMode)) changed(r)
       if (m.subtype === 'task_started' && str(m.task_id) && str(m.description)) r.names.set(m.task_id, m.description.slice(0, 200))
       else if (m.subtype === 'background_tasks_changed' && Array.isArray(m.tasks)) { r.tasks = m.tasks.length; changed(r) }
       return
@@ -376,6 +394,194 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
       p.pending.set(request_id, done)
       if (!write(p, { type: 'control_request', request_id, request: body })) { p.pending.delete(request_id); done(null) }
     })
+  }
+
+  function choose(r, mode) {
+    if (isMode(mode)) choices.set(r.id, mode)
+    else choices.delete(r.id)
+    r.modeRev = stamp()
+    try { writeJson(modesFile, Object.fromEntries(choices)) } catch {} // not saved: still counts while running
+  }
+
+  // true when Claude Code is now in another mode than before
+  function reported(r, mode) {
+    if (typeof mode !== 'string' || !mode) return false
+    if (r.planAllowed && mode !== 'plan') {
+      r.planAllowed = false
+      // you allowed the plan, so planning is over for the next takeover too
+      if (choices.get(r.id) === 'plan') choose(r, mode)
+    }
+    if (r.mode === mode) return false
+    r.mode = mode.slice(0, 40)
+    r.modeRev = stamp()
+    return true
+  }
+
+  // one line for a run of quick switches, none when it ends where it began
+  function modeLine(r, mode, from) {
+    const last = r.modeLine
+    if (last && r.notes.at(-1) === last && Date.now() - last.t < MODE_LINE_GAP && !r.outbox.some(m => m.at > last.t)) {
+      r.notes.pop()
+      from = r.modeFrom
+    }
+    r.modeLine = null
+    if (from === mode) return
+    note(r, 'line', `模式換成 ${modeName(mode)}`)
+    r.modeLine = r.notes.at(-1)
+    r.modeFrom = from
+  }
+
+  // true only when Claude Code confirms; false when it says no; null when nothing is known
+  async function setTo(p, mode) {
+    const response = await request(p, { subtype: 'set_permission_mode', mode }, modeMs)
+    if (!response) return null
+    return response.subtype === 'success' && (response.response?.mode ?? mode) === mode
+  }
+
+  // a mode that cannot be used gives way to asking every time; if that fails too, the process is ended
+  async function fallBack(r, p, wanted) {
+    if (wanted === 'default' || await setTo(p, 'default') !== true || p.gone || p.ending) {
+      // kept, so that nothing is written by a later takeover either until asking every time works
+      choose(r, 'default')
+      if (!p.gone) fatal(r, p, WHY.mode)
+      throw new Refused(WHY.mode)
+    }
+    reported(r, 'default')
+    r.resend = false
+    r.modeRefused = wanted
+    r.unswitched++ // whatever waits was meant for the mode picked, not for this one
+    if (choices.get(r.id) === wanted) {
+      choose(r, 'default') // remembered, so that a later takeover does not slip back into your own setting
+      r.pickedWhileOpening = false // the line below says it
+    }
+    note(r, 'line', `「${modeName(wanted)}」不能用，改成每次都問`)
+  }
+
+  // before the first message: ready only once Claude Code is in the mode picked, however often that changes meanwhile
+  async function applyChoice(r, p) {
+    const from = r.mode
+    r.resend = false
+    for (;;) {
+      const wanted = choices.get(r.id)
+      if (!wanted || wanted === r.mode) break
+      if (await others(r.id)) throw new Refused(WHY.elsewhere)
+      const done = await setTo(p, wanted)
+      if (p.gone || p.ending) throw new Refused(r.stopped || WHY.start)
+      if (done) reported(r, wanted)
+      else if (choices.get(r.id) === wanted) await fallBack(r, p, wanted)
+      else if (done === null) r.mode = '' // it may still take effect: the newer pick is always sent
+    }
+    p.ready = true
+    if (r.pickedWhileOpening && choices.get(r.id) === r.mode) modeLine(r, r.mode, r.openedWith || from)
+  }
+
+  // for a session with a process: goes on until Claude Code is in the mode last picked
+  async function switchMode(r) {
+    await null // so that `switching` is set before this can end
+    const from = r.mode
+    let switched = ''
+    try {
+      for (;;) {
+        const wanted = choices.get(r.id), p = r.proc
+        if (!wanted || !p?.ready || p.ending || (wanted === r.mode && !r.resend)) return
+        await stillOurs(r)
+        if (r.proc !== p || p.ending || p.gone || choices.get(r.id) !== wanted) continue
+        const done = await setTo(p, wanted)
+        if (p.gone || p.ending) return // remembered: applied at the next takeover
+        if (done) {
+          reported(r, wanted)
+          r.resend = false
+          r.kept = switched = wanted
+        } else if (choices.get(r.id) !== wanted) {
+          // a newer pick is sent next; what is in use is not known until then
+          if (done === null) r.mode = ''
+        } else if (done === false && r.mode) {
+          throw Object.assign(new Refused(`Claude Code 不接受「${modeName(wanted)}」，模式沒有改變`), { refused: true })
+        } else {
+          switched = ''
+          await fallBack(r, p, wanted)
+          r.kept = 'default' // and on to a pick made meanwhile
+        }
+      }
+    } catch (error) {
+      r.unswitched++
+      // back to what was picked before; a fallback has already settled what is remembered
+      if (error.message !== WHY.mode) {
+        choose(r, r.kept)
+        if (r.resend) { // the pick after an allowed plan came to nothing: the plan counts as before
+          r.planAllowed = true
+          reported(r, r.mode)
+        }
+        // nobody knows which mode it is in: nothing more may be written to it
+        const p = r.proc
+        if (!r.mode && !r.leaving && p && !p.ending && !p.gone) fatal(r, p, WHY.mode)
+      }
+      throw error
+    } finally {
+      r.switching = null // at once: a pick right after this starts a new one
+      if (switched) modeLine(r, switched, from)
+    }
+  }
+
+  // why a session cannot be controlled, or ''
+  function cannot(s, r) {
+    if (frozen) return WHY.updating
+    if (r?.leaving) return WHY.elsewhere
+    if (held(r)) return ''
+    if (s.remote) return WHY.remote
+    if (s.status !== 'ended' && !(r && Date.now() - r.released < 5000)) return WHY.elsewhere
+    if (!(claude === undefined ? findClaude({ env }) : claude)) return WHY.claude
+    return fs.existsSync(s.folder) ? '' : WHY.folder
+  }
+
+  // what Claude Code reports while that is current, else what was picked
+  const modeState = (id, r) => ({ mode: r?.proc?.ready && !r.proc.ending && !r.switching ? r.mode : choices.get(id) ?? '', modeRev: r?.modeRev ?? 0, modeRefused: r?.modeRefused ?? '' })
+
+  // never starts a process and never answers a card
+  async function setMode(id, body) {
+    const mode = body?.mode
+    if (!isMode(mode)) throw new Refused('沒有這個模式', 400)
+    const turn = ++picks
+    // messages wait until it is known what becomes of this pick
+    const asked = session(id) && record(id)
+    let settled = () => {}
+    if (asked) {
+      const looking = asked.looking = Promise.all([asked.looking, new Promise(resolve => { settled = resolve })])
+      looking.then(() => { if (asked.looking === looking) asked.looking = null })
+    }
+    let s, r
+    try {
+      ({ s, r } = await usable(id))
+      const why = cannot(s, r)
+      if (why) throw new Refused(why)
+    } catch (error) {
+      if (asked) asked.unswitched++
+      settled()
+      throw error
+    }
+    if (turn < r.picked) { // a later pick got here first
+      settled()
+      return { ok: true, ...modeState(id, r) }
+    }
+    r.picked = turn
+    if (!r.switching) r.kept = choices.get(id)
+    if (r.starting && !r.pickedWhileOpening) r.openedWith = r.kept ?? ''
+    r.modeRefused = ''
+    choose(r, mode)
+    // an allowed plan may have ended planning without a word: then the pick is always sent
+    if (r.planAllowed) r.resend = true
+    r.planAllowed = false
+    if (r.starting) r.pickedWhileOpening = true
+    if (r.proc?.ready && !r.proc.ending) r.switching ??= switchMode(r).finally(() => changed(r))
+    settled()
+    changed(r)
+    if (r.starting) await r.starting.catch(() => {}) // the answer says what became of it
+    try { await r.switching } catch (error) {
+      if (!(error instanceof Refused)) throw error
+      // the page is told what to go back to
+      throw Object.assign(new Refused(error.message, error.status), { extra: { ...modeState(id, r), ...((error.refused || error.message === WHY.mode) && { refused: true }) } })
+    }
+    return { ok: true, ...modeState(id, r) }
   }
 
   const cached = key => { const all = readJson(commandsFile); return Array.isArray(all?.[key]) ? all[key] : [] }
@@ -415,12 +621,18 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
   }
 
   // takes the session over if need be, then writes; a process that went while we looked is replaced
-  async function deliver(r, entry, content) {
+  async function deliver(r, entry, content, unswitched) {
     for (let tries = 0; tries < 3; tries++) {
       if (entry.state !== 'opening') return
       await acquire(r)
       const p = r.proc
-      await stillOurs(r)
+      // never written while the mode is still being changed
+      do {
+        while (r.looking || r.switching) await (r.looking ?? r.switching).catch(() => {})
+        await stillOurs(r)
+      } while (r.looking || r.switching)
+      // sent for a mode that did not come about: never written under the one before
+      if (r.unswitched !== unswitched) throw new Refused(r.stopped || WHY.unswitched)
       if (entry.state !== 'opening') return
       if (!p || r.proc !== p || p.ending || p.gone) continue
       write(p, { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '', uuid: entry.uuid })
@@ -484,12 +696,19 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     r.commands = otherCommands(got.commands)
     r.models = (Array.isArray(got.models) ? got.models : []).filter(m => str(m?.value)).map(m => ({ value: m.value, name: str(m.displayName) || m.value, full: str(m.resolvedModel) }))
     remember(folderKey(s.folder), r.commands)
-    p.ready = true
+    r.mode = ''
+    reported(r, got.current_permission_mode)
+    try { await applyChoice(r, p) } catch (error) {
+      r.unswitched++
+      await release(r) // never left half taken over
+      throw error
+    }
   }
 
   // one start at a time, however many ask
   function acquire(r) {
     if (r.proc?.ready && !r.proc.ending && !r.starting) return Promise.resolve()
+    if (!r.starting) r.pickedWhileOpening = false
     return r.starting ??= start(r).finally(() => { r.starting = null; changed(r) })
   }
 
@@ -511,6 +730,8 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     if (!UUID.test(uuid) || !text.trim() || [...text].length > TEXT_LIMIT) throw new Refused('訊息的格式不對，或超過 100,000 字', 400)
     const to = body.to
     if (!(to === undefined || to === null || typeof to === 'string')) throw new Refused('傳送對象不對', 400)
+    // before anything is waited for: a switch that fails from here on also stops this message
+    const unswitched = records.get(id)?.unswitched ?? 0
     const { s, r } = await usable(id)
     if (r.seen.has(uuid)) return { ok: true } // pressed twice, or sent again by the browser
     const command = parseCommand(text)
@@ -541,7 +762,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     r.outbox.push(entry)
     trimOutbox(r)
     // one after another, so that they arrive in the order they were sent
-    r.chain = r.chain.then(() => deliver(r, entry, content)).catch(error => {
+    r.chain = r.chain.then(() => deliver(r, entry, content, unswitched)).catch(error => {
       if (entry.state === 'opening') Object.assign(entry, { state: 'failed', reason: error instanceof Refused ? error.message : WHY.start })
     }).finally(() => changed(r))
     changed(r)
@@ -581,6 +802,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
       response = { behavior: 'allow', updatedInput: { ...card.input, answers } }
       said = `你回答了：${Object.values(answers).join('；')}`
     } else if (body.allow === true) {
+      if (card.exitsPlan) r.planAllowed = true
       response = { behavior: 'allow', updatedInput: card.input }
       said = `你允許了：${card.said ?? card.title}`
     } else if (body.allow === false) {
@@ -620,7 +842,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
   }
 
   return {
-    send, setModel, answer, interrupt, poll,
+    send, setModel, setMode, answer, interrupt, poll,
     // what the list shows for a session: null when it says nothing
     status(id) {
       const r = records.get(id)
@@ -632,21 +854,13 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     view(id) {
       const s = session(id), r = records.get(id)
       if (!s) return null
-      let reason = ''
-      if (frozen) reason = WHY.updating
-      else if (r?.leaving) reason = WHY.elsewhere
-      else if (!held(r)) {
-        if (s.remote) reason = WHY.remote
-        else if (s.status !== 'ended' && !(r && Date.now() - r.released < 5000)) reason = WHY.elsewhere
-        else if (!(claude === undefined ? findClaude({ env }) : claude)) reason = WHY.claude
-        else if (!fs.existsSync(s.folder)) reason = WHY.folder
-      }
+      const reason = cannot(s, r)
       const phase = !r || (!r.proc && !r.starting) ? 'closed' : r.starting || !r.proc.ready ? 'opening' : r.proc.ending ? 'closing'
         : r.cards.length ? 'waiting' : busy(r) || r.tasks ? 'busy' : 'idle'
       return { id, can: !reason, reason, elsewhere: reason === WHY.elsewhere, held: held(r), phase, waitingElsewhere: !held(r) && s.status === 'waiting',
         outbox: (r?.outbox ?? []).map(({ sent, ...o }) => ({ ...o, sent: sent === o.text ? undefined : sent })),
-        cards: (r?.cards ?? []).map(({ input, request: _, ...card }) => card),
-        notes: r?.notes ?? [], commands: r?.commands ?? cached(folderKey(s.folder)), models: r ? models(r) : null, model: r ? modelOf(r) : '', tasks: r?.tasks ?? 0 }
+        cards: (r?.cards ?? []).map(({ input, request: _, exitsPlan: __, ...card }) => card),
+        notes: r?.notes ?? [], commands: r?.commands ?? cached(folderKey(s.folder)), models: r ? models(r) : null, model: r ? modelOf(r) : '', tasks: r?.tasks ?? 0, ...modeState(id, r) }
     },
     live: id => records.get(id)?.live ?? null,
     windows(n) {
