@@ -59,7 +59,7 @@ const post = async (url, body) => {
     const res = await fetch(url, { method: 'POST', body: JSON.stringify(body) })
     let data = {}
     try { data = await res.json() } catch {}
-    return res.ok ? data : { error: data.error || '送出失敗' }
+    return res.ok ? data : { ...data, error: data.error || '送出失敗' }
   } catch { return { error: '和程式的連線中斷了' } }
 }
 const act = (id, what, body) => post(`/api/session/${id}/${what}`, body)
@@ -68,6 +68,7 @@ const act = (id, what, body) => post(`/api/session/${id}/${what}`, body)
 
 export function connected(next) {
   conn = next
+  composer.forgetModes() // what comes now is the truth, also from a program that restarted
   // the first connection, or one made again: the chat that comes with it is not news
   if (here) { here.flight.primed = false; here.lost.view = true }
   watch()
@@ -221,6 +222,7 @@ export function mount(context) {
     openModels: () => act(here.id, 'send', { uuid: crypto.randomUUID(), text: '/model' }),
     setModel: async model => (await act(here.id, 'model', { model })).error ?? '',
     interrupt: async () => (await act(here.id, 'interrupt', {})).error ?? '',
+    setMode: (session, mode) => act(session, 'mode', { mode }),
     toCards: () => list.querySelector('.ask-card')?.scrollIntoView({ block: 'nearest' }),
     pausable: on => mainAgent.setPause(on, () => composer.askInterrupt()),
   })
@@ -500,7 +502,7 @@ function fillMessage(node, item) {
     again.onclick = () => deliver(entry.text, entry.to, entry.uuid)
     const forgetIt = button('retry-send drop-send', '不用了')
     forgetIt.onclick = () => { unsent.drop(here.id, entry.uuid); soon() }
-    under.append(el('span', '', `沒有送出：${item.reason}`), again, forgetIt)
+    under.append(el('span', '', `${item.entry.begun ? '沒有做完' : '沒有送出'}：${item.reason}`), again, forgetIt)
   }
   if (under.textContent) node.append(under)
 }

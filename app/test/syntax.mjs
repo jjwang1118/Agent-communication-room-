@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const app = fileURLToPath(new URL('..', import.meta.url))
-const files = fs.readdirSync(app, { recursive: true }).filter(f => /\.m?js$/.test(f))
+const files = fs.readdirSync(app, { recursive: true }).filter(f => /\.m?js$/.test(f) && !f.startsWith('node_modules'))
 let bad = 0
 for (const file of files) {
   // the page's .js files are modules too, so the type is given instead of guessed from the name

@@ -42,6 +42,20 @@ test('control endpoints keep the checks, take only JSON of a limited size, and o
   assert.equal((await post('/api/watch', { conn: 'nobody', id: uuid(1) })).status, 409)
 })
 
+test('the mode route keeps the checks and takes only the four modes', async () => {
+  const mode = `/api/session/${uuid(1)}/mode`
+  assert.equal((await post(mode, { mode: 'plan' }, { 'x-console-key': 'no' })).status, 403)
+  assert.equal((await post(mode, { mode: 'plan' }, { origin: 'http://evil.example' })).status, 403)
+  assert.equal((await post(mode, { mode: 'bypassPermissions' })).status, 400)
+  assert.equal((await post(mode, { mode: 'plan', more: 'x'.repeat(500) })).status, 400)
+  assert.equal((await post(`/api/session/${uuid(9)}/mode`, { mode: 'plan' })).status, 404)
+  const got = await post(mode, { mode: 'default' })
+  assert.equal(got.status, 200)
+  assert.equal((await got.json()).mode, 'default')
+  assert.equal(app.control.holds().length, 0)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'modes.json'), 'utf8'))[uuid(1)], 'default')
+})
+
 test('the chat of the watched session arrives on the one events stream; the program waits for work to end', async () => {
   const abort = new AbortController()
   const res = await fetch(url('/api/events'), { headers: { 'x-console-key': app.token }, signal: abort.signal })

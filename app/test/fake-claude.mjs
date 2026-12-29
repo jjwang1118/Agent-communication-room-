@@ -8,6 +8,13 @@ import path from 'node:path'
 const args = process.argv.slice(2), id = args[args.indexOf('--resume') + 1]
 const { FAKE_LOG, FAKE_CLAUDE_DIR, FAKE_KEY = 'none', FAKE_DELAY = '20', FAKE_INIT_DELAY = '0', FAKE_EXIT_DELAY = '0' } = process.env
 const pause = Number(FAKE_DELAY)
+// the permission mode: what a fresh process starts in, which ones it refuses or never answers about, how long it takes
+const { FAKE_MODE = 'default', FAKE_BAD_MODES = '', FAKE_SILENT_MODES = '', FAKE_MODE_DELAY = '0', FAKE_AFTER_PLAN = 'acceptEdits' } = process.env
+let mode = FAKE_MODE
+function enter(next) {
+  mode = next
+  if (mode !== 'default') out({ type: 'system', subtype: 'status', status: null, permissionMode: mode }) // as seen: nothing for default
+}
 const log = what => { if (FAKE_LOG) fs.appendFileSync(FAKE_LOG, `${JSON.stringify(what)}\n`) }
 log({ spawn: process.pid, args, env: Object.keys(process.env) })
 
@@ -58,7 +65,7 @@ async function turn({ text, uuid: sent }) {
   busy = true
   aborted = false
   lifecycle(sent, 'started')
-  out({ type: 'system', subtype: 'init', session_id: id, apiKeySource: FAKE_KEY, model: 'claude-haiku-4-5' })
+  out({ type: 'system', subtype: 'init', session_id: id, apiKeySource: FAKE_KEY, model: 'claude-haiku-4-5', permissionMode: mode })
   if (FAKE_KEY !== 'none') return
   if (/額度/.test(text)) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.25, resetsAt: 1900000000 } } } })
   if (/^\/(context|usage)/.test(text)) {
@@ -81,6 +88,14 @@ async function turn({ text, uuid: sent }) {
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, user_message_uuids: [sent] })
     busy = false
     return
+  } else if (/交出計畫/.test(text)) {
+    const answer = await ask('ExitPlanMode', { plan: '先做登入畫面' }).answer
+    log({ decided: [answer.behavior] })
+    if (answer.behavior === 'allow') enter(FAKE_AFTER_PLAN)
+    if (!aborted) reply('好。')
+  } else if (/自己規劃/.test(text)) {
+    enter('plan')
+    reply('我先規劃。')
   } else if (/改檔/.test(text)) {
     const body = Array.from({ length: 160 }, (_, i) => `const row${i} = ${i}`).join('\n')
     const answer = await ask('Edit', { file_path: path.join(process.cwd(), 'src', 'rows.js'), old_string: body, new_string: body.replaceAll('const', 'let'), replace_all: true }).answer
@@ -139,7 +154,7 @@ function finish(sent, extra = {}) {
 function control({ request_id, request }) {
   const ok = response => out({ type: 'control_response', response: { subtype: 'success', request_id, response } })
   if (request.subtype === 'initialize') {
-    return setTimeout(ok, Number(FAKE_INIT_DELAY), { account: { email: 'secret@example.com', organization: 'SecretOrg' },
+    return setTimeout(ok, Number(FAKE_INIT_DELAY), { current_permission_mode: mode, account: { email: 'secret@example.com', organization: 'SecretOrg' },
       models: [{ value: 'default', displayName: '預設' }, { value: 'haiku', displayName: 'Haiku' }, { value: 'sonnet', displayName: 'Sonnet' }],
       commands: [{ name: 'compact', builtin: true }, { name: 'clear', builtin: true, aliases: ['reset', 'new'] }, { name: 'config', builtin: true },
         { name: 'code-review', description: 'Review the current diff', builtin: true }, { name: 'pdf', description: 'Work with PDF files' },
@@ -158,6 +173,17 @@ function control({ request_id, request }) {
     return
   }
   if (request.subtype === 'set_model') return ok({})
+  if (request.subtype === 'set_permission_mode') {
+    const wanted = request.mode
+    if (FAKE_SILENT_MODES.split(',').includes(wanted)) return
+    return setTimeout(() => {
+      if (FAKE_BAD_MODES.split(',').includes(wanted) || !['default', 'acceptEdits', 'plan', 'auto'].includes(wanted)) {
+        return out({ type: 'control_response', response: { subtype: 'error', request_id, error: `Cannot set permission mode to ${wanted}` } })
+      }
+      enter(wanted)
+      ok({ mode })
+    }, Number(FAKE_MODE_DELAY))
+  }
 }
 
 let buffer = ''

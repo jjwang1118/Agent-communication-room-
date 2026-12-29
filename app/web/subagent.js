@@ -7,6 +7,7 @@ import { addBall, addWriter } from './orbs.js'
 import { MAX, isRunning, order, tally, newMemory, follow, choose, swap, pin, exchange, append, dropAction, lampOf, LAMP_WORD, changedPlaces, others, statusOf, modelName, ballState, COLOR } from './subagent-pick.js'
 import { createDrag, dragging, cancelDrag } from './subagent-drag.js'
 import { createSwapMenu } from './swap-menu.js'
+import { openStream } from './stream.js'
 import { menuOpen } from './menu.js'
 
 const NO_LOG = '讀不到這個 subagent 的紀錄', LATER = '之後才會開放'
@@ -119,7 +120,7 @@ function leave() {
 function connect(mine) {
   const show = mine.memory.shown.map(s => s.id)
   const after = [...mine.blocks].filter(([, b]) => b.cursor).map(([id, b]) => `${id}:${b.cursor}`)
-  const source = new EventSource(`/api/session/${mine.id}/agents/events?show=${show.join()}&after=${after.join()}`)
+  const source = openStream('agents', mine.id, { show: show.join(), after: after.join() })
   mine.source = source
   mine.sent = show.join()
   source.onmessage = event => {

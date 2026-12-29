@@ -19,6 +19,8 @@ export function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
 }
 
+const SHELLS = ['cmd', 'powershell', 'bash']
+
 export function createSettings(dir) {
   const file = path.join(dir, 'settings.json'), saved = readJson(file) ?? {}
   const value = {
@@ -26,14 +28,23 @@ export function createSettings(dir) {
     project: typeof saved.project === 'string' ? saved.project : null,
     all: saved.all === true,
     collapsed: saved.collapsed === true,
-    terminal: saved.terminal === true,
+    // open unless the user has closed it; saved as `terminalOpen`, because earlier versions wrote
+    // `terminal: false` on their own, which was nobody's choice
+    terminal: saved.terminalOpen !== false,
+    terminalHeight: Number.isFinite(saved.terminalHeight) ? saved.terminalHeight : 200,
+    shell: SHELLS.includes(saved.shell) ? saved.shell : 'cmd',
     filesOpen: saved.filesOpen === true,
   }
-  const save = () => { try { writeJson(file, value) } catch {} } // not being able to remember is not fatal
+  const save = () => {
+    const { terminal, ...rest } = value
+    try { writeJson(file, { ...rest, terminalOpen: terminal }) } catch {} // not being able to remember is not fatal
+  }
   // only known fields of the right type are taken from the page
   function update(patch) {
     if (typeof patch?.project === 'string' && patch.project.length < 1000) value.project = patch.project
     for (const key of ['all', 'collapsed', 'terminal', 'filesOpen']) if (typeof patch?.[key] === 'boolean') value[key] = patch[key]
+    if (Number.isFinite(patch?.terminalHeight)) value.terminalHeight = Math.round(Math.max(140, Math.min(4000, patch.terminalHeight)))
+    if (SHELLS.includes(patch?.shell)) value.shell = patch.shell
     save()
   }
   return { value, update, save }

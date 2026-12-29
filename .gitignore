@@ -12,4 +12,7 @@
 # 測試時自動建立
 /playground/
 
+# 打包出來的 exe（試用）
+/dist/
+
 node_modules/

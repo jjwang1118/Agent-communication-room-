@@ -1,5 +1,8 @@
 name: CI
-on: [push]
+on:
+  push:
+  # 讓 CD.yml 出版本前也跑同樣的測試
+  workflow_call:
 
 # 只需要讀取程式，不給其他權限
 permissions:
@@ -19,6 +22,11 @@ jobs:
       - name: CLAUDE-detect
         if: ${{ !cancelled() }}
         run: node --test app/test/control.test.mjs app/test/control-server.test.mjs
+      # 要不要先問你：每次都問、自動改檔案、只規劃、自動判斷
+      # 用真的 Claude 測：node app/test/switch-mode-local.mjs
+      - name: switch-mode
+        if: ${{ !cancelled() }}
+        run: node --test app/test/switch-mode.test.mjs
 
   no-error:
     # 每個檔案都沒有寫錯，而且操作台可以啟動、提供畫面
@@ -33,10 +41,10 @@ jobs:
         run: node app/test/syntax.mjs
       - name: can-used
         if: ${{ !cancelled() }}
-        run: node --test app/test/launch.test.mjs app/test/server.test.mjs app/test/update.test.mjs
+        run: node --test app/test/launch.test.mjs app/test/server.test.mjs app/test/stream.test.mjs app/test/update.test.mjs
 
   all-module-fun:
-    # 每個模塊的功能；終端機還沒做，先不用
+    # 每個模塊的功能
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -63,3 +71,11 @@ jobs:
       - name: usage
         if: ${{ !cancelled() }}
         run: node --test app/test/usage.test.mjs
+      # 只有終端機需要套件；附有編譯好的檔案，不執行套件的安裝腳本
+      - name: install
+        if: ${{ !cancelled() }}
+        run: npm ci --ignore-scripts
+        working-directory: app
+      - name: terminal
+        if: ${{ !cancelled() }}
+        run: node --test app/test/terminal.test.mjs app/test/terminal-update.test.mjs
