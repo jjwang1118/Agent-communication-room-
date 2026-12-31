@@ -1,14 +1,17 @@
-// A menu that opens under its button: placing, closing and the keys. The project menu and a block's swap menu.
+// A menu that opens under its button: placing, closing and the keys. The project menu and a block's swap menu,
+// and those of the message box, which go above their button when there is no room below.
 const open = new Set()
 export const menuOpen = () => open.size > 0
 
-export function createMenu({ panel, shade, closed }) {
+export function createMenu({ panel, shade, closed, above = false }) {
   let anchor = null
 
   function place() {
     const box = anchor.getBoundingClientRect()
     panel.style.left = Math.max(0, Math.min(box.left, innerWidth - panel.offsetWidth - 8)) + 'px'
-    panel.style.top = Math.max(0, Math.min(box.bottom + 4, innerHeight - panel.offsetHeight - 8)) + 'px'
+    const under = box.bottom + 4, over = box.top - panel.offsetHeight - 4
+    const top = above && under + panel.offsetHeight > innerHeight - 8 && over >= 0 ? over : Math.min(under, innerHeight - panel.offsetHeight - 8)
+    panel.style.top = Math.max(0, top) + 'px'
   }
 
   function close(restoreFocus) {

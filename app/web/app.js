@@ -5,6 +5,7 @@ import * as sessions from './sessions.js'
 import * as header from './header.js'
 import * as mainAgent from './main-agent.js'
 import * as subagent from './subagent.js'
+import * as rightPanel from './right-panel.js'
 import * as communication from './communication.js'
 import * as files from './files.js'
 import * as git from './git.js'
@@ -13,7 +14,7 @@ import * as terminal from './terminal.js'
 import * as streams from './stream.js'
 import * as start from './start.js'
 
-const BLOCKS = [switcher, sessions, header, mainAgent, subagent, communication, files, git, usage, terminal, start]
+const BLOCKS = [switcher, sessions, header, mainAgent, subagent, rightPanel, communication, files, git, usage, terminal, start]
 
 function loadPicks() {
   try { return new Map(JSON.parse(sessionStorage.getItem('picks'))) } catch { return new Map() }
@@ -21,7 +22,7 @@ function loadPicks() {
 
 const app = {
   data: null, // latest snapshot from the server
-  settings: { project: null, all: false, collapsed: false, terminal: false, terminalHeight: 200, shell: 'cmd', filesOpen: false },
+  settings: { project: null, all: false, collapsed: false, terminal: false, terminalHeight: 200, shell: 'cmd', filesOpen: false, rightTab: 'talk', rightShut: false },
   chosen: false, // the project is settled and no longer follows the most recent one
   last: loadPicks(), // project key ('*' for all) -> session picked there; survives a reload
 

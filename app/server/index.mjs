@@ -105,8 +105,8 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     }
   }
   const state = () => {
-    const { project, all, collapsed, terminal, terminalHeight, shell, filesOpen } = settings.value
-    return JSON.stringify({ ...store.snapshot(settings.value.opened, control.status), usage: usage?.view(), settings: { project, all, collapsed, terminal, terminalHeight, shell, filesOpen } })
+    const { project, all, collapsed, terminal, terminalHeight, shell, filesOpen, rightTab, rightShut } = settings.value
+    return JSON.stringify({ ...store.snapshot(settings.value.opened, control.status), usage: usage?.view(), settings: { project, all, collapsed, terminal, terminalHeight, shell, filesOpen, rightTab, rightShut } })
   }
   // the chat of one session, to the windows that are looking at it, when it has changed
   function sendChat(res) {

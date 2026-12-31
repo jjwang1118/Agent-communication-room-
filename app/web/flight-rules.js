@@ -16,6 +16,9 @@ export function forgetSteps(memory) {
 }
 
 const NOT_SENT = new Set(['fail', 'denied', 'int'])
+// What can fly, of the two lists: your messages and everything between the agents, in time order.
+export const flightItems = ({ items, talk }) => [...items.filter(i => i.type === 'me'), ...talk.filter(i => i.type === 'entry')].sort((a, b) => a.t - b.t)
+
 // from and to are 'you', 'main' or 'sub'; `agent` says which subagent. null: this one never flies.
 export function route(item) {
   // yours go to the main agent, also the ones it is asked to pass on

@@ -9,11 +9,12 @@ import { createMirror } from '../server/terminal-mirror.mjs'
 import { findShells } from '../server/terminal-shells.mjs'
 import { createSettings } from '../server/settings.mjs'
 import { uuid, tempDir, userRow, writeTranscript } from './fixture.mjs'
+import { neighbour } from '../web/terminal-next.js'
 import { alive, openWindow, ownHome, request, sleep, until } from './terminal-client.mjs'
 
 // read by the host when it starts; put back afterwards, as other test files may share this process
 const home = tempDir()
-const set = { ...ownHome(home), AGENT_CONSOLE_HOST_GRACE_MS: '1500', CLAUDECODE: '1', CLAUDE_CODE_FAKE: '1', AGENT_CONSOLE_FAKE: '1', ANTHROPIC_API_KEY: 'not-a-key' }
+const set = { ...ownHome(home), AGENT_CONSOLE_HOST_GRACE_MS: '1500', CLAUDECODE: '1', CLAUDE_CODE_FAKE: '1', NO_COLOR: '1', GIT_TERMINAL_PROMPT: '0', AGENT_CONSOLE_FAKE: '1', ANTHROPIC_API_KEY: 'not-a-key' }
 const before = Object.fromEntries(Object.keys(set).map(key => [key, process.env[key]]))
 Object.assign(process.env, set)
 
@@ -37,7 +38,8 @@ test.after(async () => {
   await app.terminals.shutdown()
   app.close()
   for (const [key, value] of Object.entries(before)) value === undefined ? delete process.env[key] : process.env[key] = value
-  for (const d of [claude, dir, work, home]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  // a program that has just ended may hold its folder a moment longer
+  for (const d of [claude, dir, work, home]) await until(() => { try { fs.rmSync(d, { recursive: true, force: true }); return true } catch { return false } }, `${d} to be let go`)
 })
 
 test('the kept screen: 5,000 lines, what was missed, and a copy that draws the same', async () => {
@@ -128,8 +130,8 @@ test('open, type, rename, switch project and back, clear and leave', async () =>
   // the folder of the project, and the environment
   await w.type(id, 'echo [%CD%]\r')
   await w.sees(id, /\[[^\]%]*a 中文\]/i)
-  await w.type(id, 'echo [%CLAUDECODE%][%CLAUDE_CODE_FAKE%][%AGENT_CONSOLE_FAKE%][%ANTHROPIC_API_KEY%]\r')
-  await w.sees(id, /\[%CLAUDECODE%\]\[%CLAUDE_CODE_FAKE%\]\[%AGENT_CONSOLE_FAKE%\]\[not-a-key\]/)
+  await w.type(id, 'echo [%NO_COLOR%][%GIT_TERMINAL_PROMPT%][%CLAUDECODE%][%CLAUDE_CODE_FAKE%][%AGENT_CONSOLE_FAKE%][%ANTHROPIC_API_KEY%]\r')
+  await w.sees(id, /\[%NO_COLOR%\]\[%GIT_TERMINAL_PROMPT%\]\[%CLAUDECODE%\]\[%CLAUDE_CODE_FAKE%\]\[%AGENT_CONSOLE_FAKE%\]\[not-a-key\]/)
   // one key at a time, without waiting: they arrive in order
   for (const c of 'echo 0123456789中文abcdefghij\r') await w.type(id, c)
   await w.sees(id, /\n0123456789中文abcdefghij/)
@@ -168,8 +170,9 @@ test('open, type, rename, switch project and back, clear and leave', async () =>
   await other.watch(A)
   await other.sees(id, /MEANWHILE/)
   await w.post('input', { id, data: '', cols: 93, rows: 20, at: Date.now() })
-  const held = await other.post('resize', { id, cols: 50, rows: 10 })
-  assert.deepEqual(JSON.parse(held.body), { cols: 93, rows: 20 })
+  assert.equal((await other.post('resize', { id, cols: 50, rows: 10 })).status, 204)
+  await sleep(300)
+  assert.deepEqual([w.sizes[id], other.sizes[id]?.[0] === 50], [[93, 20], false]) // not its turn: nothing changed
   await other.post('input', { id, data: '', cols: 50, rows: 10, at: Date.now() })
   await until(() => w.sizes[id]?.[0] === 50, 'the other width')
 
@@ -393,6 +396,87 @@ test('a window that falls far behind gets no more until it catches up, then ever
   assert.ok(w.replayed[id] < 1000000, `only the last 5,000 lines are sent again: ${w.replayed[id]}`)
   await w.post('close', { id })
   await until(() => !w.term(id))
+})
+
+test('a window that falls behind while the size changes gets what it missed, also after another project', async () => {
+  await w.watch(B)
+  const slow = await openWindow(port, app.token, { drawn: true })
+  await slow.watch(B)
+  const { id } = await slow.create(B, 'cmd', { cols: 140, rows: 10 })
+  await slow.sees(id, />/)
+  slow.autoAck = false
+  await slow.type(id, 'node -e "for(let i=0;i<24000;i++)console.log(\'x\'.repeat(100));for(let i=1;i<=40;i++)console.log(\'LINE\'+\'-\'+i+\'-\')"\r')
+  await until(() => slow.out[id].length > 2000000, 'the window to be behind', 60000)
+  await w.sees(id, /LINE-40-/, 60000)
+  await slow.post('resize', { id, cols: 100, rows: 12 })
+  await sleep(600)
+  // away and back without having caught up; says what it has, as the page does
+  await slow.watch(A)
+  await slow.watch(B, { [id]: slow.seq[id] })
+  slow.autoAck = true
+  await slow.sees(id, /LINE-40-/, 20000)
+  const lines = await slow.lines(id)
+  for (let i = 1; i <= 40; i++) assert.ok(lines.includes(`LINE-${i}-`), `LINE-${i}-`)
+  await slow.post('close', { id })
+  await until(() => !slow.term(id))
+  slow.close()
+})
+
+test('two windows of different widths: only the one that typed last sets the size, and both draw the same', async () => {
+  await w.watch(B)
+  const [one, two] = [await openWindow(port, app.token, { drawn: true }), await openWindow(port, app.token, { drawn: true })]
+  await one.watch(B)
+  await two.watch(B)
+  const { id } = await one.create(B, 'cmd', { cols: 140, rows: 10 })
+  await two.sees(id, />/)
+  const type = (window, data, cols, rows) => window.post('input', { id, data, at: Date.now(), cols, rows })
+  await type(one, 'echo from-one\r', 120, 12)
+  await until(() => String(two.sizes[id]) === '120,12', 'the size of the one that typed')
+  const answer = await two.post('resize', { id, cols: 70, rows: 8 })
+  // no size in the answer: it comes in step with the output, and an old one would put the window out of step
+  assert.deepEqual([answer.status, answer.body], [204, ''])
+  await two.watch(A)
+  await two.watch(B)
+  assert.deepEqual([two.term(id).cols, two.term(id).rows], [120, 12]) // what the server says is what it is
+  await type(two, 'echo from-two\r', 70, 8)
+  await until(() => String(one.sizes[id]) === '70,8', 'the size of the other')
+  await one.sees(id, /[\r\n]from-two/)
+  await sleep(400)
+  assert.deepEqual((await one.lines(id)).filter(Boolean), (await two.lines(id)).filter(Boolean))
+  await one.post('close', { id })
+  await until(() => !w.term(id))
+  one.close()
+  two.close()
+})
+
+test('the window that typed last still sets the size after it was reloaded', async () => {
+  const name = 'the-window-that-typed'
+  await w.watch(B)
+  let one = await openWindow(port, app.token, { window: name })
+  const two = await openWindow(port, app.token)
+  await one.watch(B)
+  await two.watch(B)
+  const { id } = await one.create(B, 'cmd', { cols: 140, rows: 10 })
+  await one.post('input', { id, data: '', at: Date.now(), cols: 120, rows: 12 })
+  await until(() => String(two.sizes[id]) === '120,12', 'its size')
+  one.close()
+  one = await openWindow(port, app.token, { window: name })
+  await one.watch(B)
+  await two.post('resize', { id, cols: 70, rows: 8 })
+  await one.post('resize', { id, cols: 118, rows: 11 })
+  await until(() => String(two.sizes[id]) === '118,11', 'its size again')
+  await one.post('close', { id })
+  await until(() => !w.term(id))
+  one.close()
+  two.close()
+})
+
+test('closing the one in front brings its neighbour: the next, else the one before', () => {
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(id => ({ id }))
+  assert.equal(neighbour([a, b, c, d], [a, c, d], 'b'), 'c')
+  assert.equal(neighbour([a, b, c, d], [a, b, c], 'd'), 'c')
+  assert.equal(neighbour([a, b, c, d], [a], 'c'), 'a')
+  assert.equal(neighbour([a], [], 'a'), undefined)
 })
 
 test('with the packages missing, everything else still works', async () => {

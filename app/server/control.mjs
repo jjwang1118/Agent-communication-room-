@@ -57,16 +57,6 @@ export function killTree(child, spawn) {
 export const claudeArgs = id => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   '--permission-prompt-tool', 'stdio', '--include-partial-messages', '--resume', id]
 
-// --resume looks the session up under the folder it was started in, which may be above where it is now
-export function startFolder(cwd, file) {
-  if (!file) return cwd
-  const name = path.basename(path.dirname(file)).toLowerCase()
-  for (let folder = cwd; ; folder = path.dirname(folder)) {
-    if (folder.replace(/[^a-z0-9]/gi, '-').toLowerCase() === name) return folder
-    if (path.dirname(folder) === folder) return cwd
-  }
-}
-
 const str = value => typeof value === 'string' ? value : ''
 const clip = (value, max = DETAIL) => value.length > max ? `${value.slice(0, max)}\n…（內容太長，後面沒有顯示）` : value
 
@@ -650,7 +640,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     if (s.remote) throw new Refused(WHY.remote)
     const program = claude === undefined ? findClaude({ env }) : claude
     if (!program) throw new Refused(WHY.claude)
-    const cwd = startFolder(s.folder, store.transcript(r.id)?.file)
+    const cwd = s.folder
     try { if (!fs.statSync(cwd).isDirectory()) throw new Error() } catch { throw new Refused(WHY.folder) }
     // checked again at the last moment; nothing is awaited between this and starting
     if (await others(r.id)) throw new Refused(WHY.elsewhere)

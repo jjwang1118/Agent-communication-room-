@@ -107,7 +107,7 @@ test('a subagent report loses its wrapper, and a resumed subagent can finish aga
     call(4, 't-send', 'SendMessage', { to: 'a1', message: '再查一次' }), done(5, 't-send', { success: true, resumedAgentId: 'a1' }),
     user(6, notice('a1', 'completed')),
   ])
-  assert.deepEqual(list.filter(s => s.k === 'peer').map(s => s.text), ['範例回報', '一般訊息'])
+  assert.deepEqual(list.filter(s => s.k === 'peer').map(s => [s.text, !!s.report]), [['範例回報', true], ['一般訊息', false]])
   assert.equal(list.filter(s => s.k === 'done').length, 2)
 })
 

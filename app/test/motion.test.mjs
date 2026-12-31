@@ -5,7 +5,7 @@ import { ballState } from '../web/subagent-pick.js'
 import { glimpse, toolKind, holdShape, agentState, HOLD } from '../web/plain-tool.js'
 import { orb, BIG, SMALL } from '../web/orb.js'
 import { chatItems } from '../web/chat.js'
-import { newFlightMemory, flightsFor, forgetSteps, findAgent, route, MAX_FLIGHTS } from '../web/flight-rules.js'
+import { newFlightMemory, flightsFor, forgetSteps, findAgent, route, MAX_FLIGHTS, flightItems } from '../web/flight-rules.js'
 
 test('the kind of action goes by the tool name alone', () => {
   for (const [kind, names] of Object.entries({ read: ['Read', 'Grep', 'Glob'], edit: ['Edit', 'Write', 'NotebookEdit'],
@@ -42,7 +42,7 @@ const step = (i, k, extra = {}) => ({ i, k, t: NOW - 1000, ...extra })
 const dispatch = (i, name, extra = {}) => step(i, 'tool', { name: 'Agent', args: { description: name }, ...extra })
 const ok = { res: { k: 'ok' }, end: NOW - 500 }
 const agents = [{ id: 'a1', name: '甲', state: 'think', since: NOW - 60000 }]
-const items = (steps, outbox = []) => chatItems({ steps, outbox, agents, now: NOW }).items
+const items = (steps, outbox = []) => flightItems(chatItems({ steps, outbox, agents, now: NOW }))
 // a session that was already on screen: its first listing is history
 function session(steps = []) {
   const memory = newFlightMemory()

@@ -59,7 +59,7 @@ export function elapsed(steps) {
 }
 
 // What one run of thinking and tools shows: plain rows, or one summary line with what is still running.
-function foldRun(run, live, isRunOpen, push) {
+export function foldRun(run, live, isRunOpen, push) {
   const row = step => push({ type: 'step', key: `s${step.i}`, step })
   const tools = run.filter(s => s.k === 'tool')
   if (!tools.length && run.length === 1) return row(run[0])

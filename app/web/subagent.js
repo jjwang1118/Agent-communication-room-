@@ -20,8 +20,8 @@ let large = null // the large view of one subagent
 const memories = new Map() // session id -> what you chose to see there
 let changed = () => {}
 
-// the chat and the message box need the list, and which one is enlarged
-export const current = () => ({ list: here?.list ?? [], large: large?.id ?? null, info: id => here?.blocks.get(id)?.log.info })
+// the conversation and the message box need the list, and which one is enlarged
+export const current = () => ({ list: here?.list ?? [], large: large?.id ?? null })
 export const onChange = next => { changed = next }
 
 function lamp() {

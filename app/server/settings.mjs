@@ -20,6 +20,7 @@ export function readJson(file) {
 }
 
 const SHELLS = ['cmd', 'powershell', 'bash']
+const isTab = name => typeof name === 'string' && /^[a-z]{1,20}$/.test(name)
 
 export function createSettings(dir) {
   const file = path.join(dir, 'settings.json'), saved = readJson(file) ?? {}
@@ -34,6 +35,9 @@ export function createSettings(dir) {
     terminalHeight: Number.isFinite(saved.terminalHeight) ? saved.terminalHeight : 200,
     shell: SHELLS.includes(saved.shell) ? saved.shell : 'cmd',
     filesOpen: saved.filesOpen === true,
+    // the right column: which tab, and whether it is folded away
+    rightTab: isTab(saved.rightTab) ? saved.rightTab : 'talk',
+    rightShut: saved.rightShut === true,
   }
   const save = () => {
     const { terminal, ...rest } = value
@@ -42,9 +46,10 @@ export function createSettings(dir) {
   // only known fields of the right type are taken from the page
   function update(patch) {
     if (typeof patch?.project === 'string' && patch.project.length < 1000) value.project = patch.project
-    for (const key of ['all', 'collapsed', 'terminal', 'filesOpen']) if (typeof patch?.[key] === 'boolean') value[key] = patch[key]
+    for (const key of ['all', 'collapsed', 'terminal', 'filesOpen', 'rightShut']) if (typeof patch?.[key] === 'boolean') value[key] = patch[key]
     if (Number.isFinite(patch?.terminalHeight)) value.terminalHeight = Math.round(Math.max(140, Math.min(4000, patch.terminalHeight)))
     if (SHELLS.includes(patch?.shell)) value.shell = patch.shell
+    if (isTab(patch?.rightTab)) value.rightTab = patch.rightTab
     save()
   }
   return { value, update, save }

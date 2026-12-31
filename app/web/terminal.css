@@ -1,7 +1,11 @@
 /* terminal block: under the two agent columns */
-#term{grid-area:2/1;position:relative;display:flex;flex-direction:column;height:200px;min-height:0;border-top:1px solid var(--line);background:var(--bg)}
+#term{grid-area:3/1;position:relative;display:flex;flex-direction:column;height:200px;min-height:0;border-top:1px solid var(--line);background:var(--bg)}
 /* a short window scrolls the agents instead of squashing them */
-@media(min-width:1001px){#agents{grid-template-rows:minmax(480px,1fr)}}
+/* the conversation is as tall as what shows, so that its newest words stay in view while the rest scrolls */
+@media(min-width:1001px){
+  #agents{grid-template-rows:minmax(300px,1fr)}
+  main #L{position:sticky;top:0;align-self:start;height:100cqh;min-height:170px}
+}
 .term-grip{position:absolute;top:-4px;left:0;right:0;height:8px;z-index:2;cursor:ns-resize;touch-action:none}
 .term-grip:hover,.term-grip:focus-visible{background:var(--line)}
 .term-head{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 14px 4px}

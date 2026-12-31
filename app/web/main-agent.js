@@ -1,73 +1,49 @@
-// Main agent column: the selected session's state, thinking orb, turn times and live action log.
-import { $, el, button, setText, setAttr } from './dom.js'
-import { BIG } from './orb.js'
+// Main agent column, the title row: thinking orb, what it is doing and how long this turn has taken.
+// The column's one connection lives here; communication.js draws the conversation from the same steps.
+import { $, el, setText, setAttr } from './dom.js'
+import { SMALL } from './orb.js'
 import { agentState, glimpse, turnTimes, span } from './plain-tool.js'
-import { createLog } from './log-view.js'
 import { openStream } from './stream.js'
 import { addBall, addWriter } from './orbs.js'
 
 const NO_LOG = '讀不到這個 session 的紀錄'
-// the chat is made from the same steps: it is handed what arrives here
+// the conversation is made from the same steps: it is handed what arrives here
 let listener = () => {}
 export const onSteps = next => { listener = next }
-let app, ball, line, times, parts, log, look, writer
+let app, ball, head, line, turn, look, writer
 let view = null // the session on screen: replaced as a whole when the selection changes
-// 中斷 does what the one by the message box does, which says when
-let pause, interrupt = () => {}
-export function setPause(on, run) {
-  interrupt = run
-  if (!pause) return
-  pause.disabled = !on
-  pause.title = on ? '' : '目前沒有在工作'
-}
 
 export function mount(context) {
   app = context
-  const root = $('L'), head = el('div', 'head')
-  log = createLog({ label: '主 agent的動作紀錄', status: () => app.selected()?.status, onChange: () => writer?.soon(), errorText: NO_LOG })
-  head.append(el('h2', '', '主 agent'), log.foldAll)
+  head = el('div', 'head main-head')
   ball = el('div', 'ball')
-  const info = el('div', 'info'), text = el('div'), stop = button('stop', '停止')
-  pause = button('pause', '中斷')
-  stop.disabled = true
-  stop.title = '之後才會開放'
-  pause.disabled = true
-  pause.onclick = () => interrupt()
+  const words = el('div', 'main-words')
   line = el('i')
-  text.append(el('b', '', '主 agent'), line)
-  times = el('div', 'sum')
-  const words = el('p'), bar = el('div', 'bar')
-  words.append(el('span'), el('span'))
-  bar.append(el('span'), el('span'))
-  times.append(words, bar)
-  parts = { info, words, bar }
-  info.append(text, pause, stop, times)
-  root.append(head, ball, info, log.wrap)
+  turn = el('small')
+  words.append(el('h2', '', '主 agent'), line, turn)
+  head.append(ball, words)
+  $('L').append(head)
 
-  look = addBall({ el: ball, pts: BIG, radius: r => Math.min(r * .82, 170),
+  look = addBall({ el: ball, pts: SMALL, radius: r => r * .86,
     get: () => {
       if (!view) return null
-      const { ball: state, kind } = agentState(app.selected()?.status, log.info)
-      const quick = glimpse(state, log.quick, performance.now())
-      return { id: view.id, state: quick ? 'tool' : state, kind: quick ?? kind, pal: -1, ready: !!log.info }
+      const { ball: state, kind } = agentState(app.selected()?.status, view.info)
+      const quick = glimpse(state, view.quick, performance.now())
+      return { id: view.id, state: quick ? 'tool' : state, kind: quick ?? kind, pal: -1, ready: !!view.info }
     } })
   writer = addWriter(paintText)
 }
 
 export function render() {
-  const session = app.selected(), id = session?.id ?? null
+  const id = app.selected()?.id ?? null
   if (id === (view?.id ?? null)) { if (view) writer.soon(); return }
   view?.source?.close()
   clearTimeout(view?.retry)
-  view = id && { id, source: null, after: '', retry: 0 }
-  log.show(id, `/api/session/${id}`)
+  // info: what is going on; seen: the steps that have arrived; quick: an action over before it was seen
+  view = id && { id, source: null, after: '', retry: 0, info: null, error: false, epoch: null, seen: new Set(), quick: null }
   look.reset()
-  setText(line, '')
-  line.title = ''
-  for (const node of [...parts.words.children]) setText(node, '')
-  for (const node of parts.bar.children) node.style.width = '0'
-  setAttr(parts.info, 'data-s', '')
-  writer.soon()
+  for (const node of [line, turn]) { setText(node, ''); node.title = '' }
+  setAttr(head, 'data-s', '')
   if (view) {
     connect(view)
     paintText()
@@ -81,7 +57,7 @@ function connect(mine) {
     if (view !== mine || mine.source !== source) return // left over from another session
     mine.after = event.lastEventId || mine.after
     const message = JSON.parse(event.data)
-    log.receive(message)
+    receive(mine, message)
     listener(mine.id, message)
   }
   // it goes on by itself unless the server refused; then try again shortly
@@ -89,29 +65,42 @@ function connect(mine) {
     if (view !== mine) return
     listener(mine.id, { lost: true }) // what comes back after this is not news
     if (source.readyState !== EventSource.CLOSED) return
-    if (!log.info) { log.error = true; writer.soon() }
+    if (!mine.info) { mine.error = true; writer.soon() }
     clearTimeout(mine.retry)
     mine.retry = setTimeout(() => { if (view === mine) connect(mine) }, 2000)
   }
 }
 
+// one update from the server: { epoch, reset, first, steps, now } or { error }
+function receive(mine, message) {
+  mine.error = !!message.error
+  writer.soon()
+  if (message.error) return
+  if (message.reset && message.epoch !== mine.epoch) mine.seen.clear()
+  mine.epoch = message.epoch
+  mine.info = message.now
+  for (const step of message.steps) {
+    // over before anyone saw it run: the ball still gets to show it
+    if (!message.reset && step.k === 'tool' && step.res && !mine.seen.has(step.i) && Date.now() - step.end < 3000) mine.quick = { name: step.name, at: performance.now() }
+    mine.seen.add(step.i)
+  }
+}
+
 function paintText() {
   if (!view) return
-  log.update()
-  const status = app.selected()?.status, info = log.info
+  const status = app.selected()?.status, { info } = view
   if (!info) {
-    setText(line, log.error ? NO_LOG : '讀取中…')
+    setText(line, view.error ? NO_LOG : '讀取中…')
     return
   }
   const now = Date.now(), state = agentState(status, info)
   setText(line, state.since ? `${state.label}　${span((now - state.since) / 1000)}` : state.label)
   const hint = state.title ?? state.label
   if (line.title !== hint) line.title = hint
-  setAttr(parts.info, 'data-s', state.tone || state.state)
+  setAttr(head, 'data-s', state.tone || state.state)
   if (!info.start) return
   const { total, think, tool } = turnTimes(status, info, now)
-  setText(parts.words.firstChild, `這一輪 ${span(total)}`)
-  setText(parts.words.lastChild, `思考 ${span(think)}・工具 ${span(tool)}`)
-  parts.bar.firstChild.style.width = (think / total * 100).toFixed(2) + '%'
-  parts.bar.lastChild.style.width = (tool / total * 100).toFixed(2) + '%'
+  setText(turn, `這一輪 ${span(total)}`)
+  const parts = `思考 ${span(think)}・工具 ${span(tool)}`
+  if (turn.title !== parts) turn.title = parts
 }

@@ -8,6 +8,7 @@ import { createTracker } from './subagents.mjs'
 const UUID_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i
 const SESSION_JSON = /^\d+\.json$/ // never matches *.key
 const SESSION_ID = /^[\w-]{1,100}$/
+const HOME_TRIES = 50 // rows looked at for the folder a session was started in
 const CONCURRENCY = 4, RING = 8, SMALL = 64 * 1024, NEWLINE = 10
 const SKIP_PREFIX = ['{"type":"api-request', '{"type":"data-flow', '{"type":"file-history'].map(s => Buffer.from(s))
 const TITLE_KINDS = [['custom-title', 'customTitle'], ['ai-title', 'aiTitle'], ['agent-name', 'agentName']]
@@ -31,6 +32,16 @@ export function normalizeFolder(cwd) {
   return folder
 }
 export const folderKey = cwd => normalizeFolder(cwd).toLowerCase()
+
+// The folder a session was started in: Claude names the transcript's folder after it, with every other
+// sign made a dash. Found at or above a folder the session was in, or '' when it is not there.
+export function startFolder(cwd, file) {
+  const name = path.basename(path.dirname(file)).toLowerCase()
+  for (let folder = normalizeFolder(cwd); ; folder = path.dirname(folder)) {
+    if (folder.replace(/[^a-z0-9]/gi, '-').toLowerCase() === name) return folder
+    if (path.dirname(folder) === folder) return ''
+  }
+}
 
 export function dropReminders(text) {
   const open = '<system-reminder>', close = '</system-reminder>'
@@ -72,7 +83,7 @@ function promptText(row) {
   return [...cleanTitle(value)].slice(0, 20).join('')
 }
 
-const newRecord = file => ({ file, offset: 0, size: 0, mtime: 0, titles: {}, first: '', cwd: '', branch: '', time: 0, context: null, scanned: false, failed: false })
+const newRecord = file => ({ file, offset: 0, size: 0, mtime: 0, titles: {}, first: '', home: '', homeTries: 0, cwd: '', branch: '', time: 0, context: null, scanned: false, failed: false })
 
 // Hands every complete line between `start` and `size` to `take`; returns where the next one begins.
 export async function eachLine(handle, start, size, take) {
@@ -118,7 +129,15 @@ export async function scanFile(record, stat) {
           }
         }
       }
-      if (line.includes(CWD)) keep(cwdRing, line)
+      if (line.includes(CWD)) {
+        keep(cwdRing, line)
+        // where it began, which stays when the agent moves to another folder
+        if (!record.home && record.homeTries < HOME_TRIES) {
+          record.homeTries++
+          const at = text(parse(line)?.cwd)
+          if (at) record.home = startFolder(at, record.file)
+        }
+      }
       if (line.includes(TIMESTAMP)) keep(timeRing, line)
       if ((line.includes(ASSISTANT) && line.includes(USAGE) && !NOT_MAIN.some(n => line.includes(n)))
         || (line.length < SMALL && line.includes(COMPACT))) keep(contextRing, line)
@@ -324,7 +343,7 @@ export function createStore({ claudeDir, lookup = lookupStartTimes, isAlive = pi
   function snapshot(opened = [], override) {
     const sessions = [], best = bestRecords()
     const add = (id, record, json) => {
-      const cwd = record?.cwd || text(json?.cwd)
+      const cwd = record?.home || record?.cwd || text(json?.cwd)
       if (!cwd) return
       const folder = normalizeFolder(cwd), titles = record?.titles ?? {}
       const status = override?.(id) ?? (!json ? 'ended' : json.status === 'busy' || json.status === 'waiting' ? json.status : 'idle')
