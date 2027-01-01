@@ -107,7 +107,7 @@ test('a subagent report loses its wrapper, and a resumed subagent can finish aga
     call(4, 't-send', 'SendMessage', { to: 'a1', message: '再查一次' }), done(5, 't-send', { success: true, resumedAgentId: 'a1' }),
     user(6, notice('a1', 'completed')),
   ])
-  assert.deepEqual(list.filter(s => s.k === 'peer').map(s => s.text), ['範例回報', '一般訊息'])
+  assert.deepEqual(list.filter(s => s.k === 'peer').map(s => [s.text, !!s.report]), [['範例回報', true], ['一般訊息', false]])
   assert.equal(list.filter(s => s.k === 'done').length, 2)
 })
 
@@ -430,4 +430,18 @@ test('a name is not taken for an agent id', () => {
   take('a0123456789abcdef')
   take('researcher', { senderTaskId: 'a0123456789abcdef' })
   assert.deepEqual(p.latest().map(s => s.a), [undefined, 'a0123456789abcdef', 'a0123456789abcdef'])
+})
+
+test('a message typed while the agent works shows, also when the file does not say who sent it', () => {
+  const plain = { commandMode: 'prompt', rowSource: 'local', hostsOwnTurn: true }
+  const list = steps([
+    human(0, '開始'),
+    call(1, 't1', 'Bash', { command: 'x' }),
+    queued(2, '中途問一句', undefined, { ...plain, source_uuid: 'sent-1' }),
+    queued(3, '系統加的', undefined, { ...plain, isMeta: true }),
+    queued(4, '<local-command-stdout>x</local-command-stdout>', undefined, plain),
+  ])
+  assert.deepEqual(list.map(s => [s.k, s.text]), [['you', '開始'], ['tool', undefined], ['you', '中途問一句']])
+  assert.equal(list[2].u, 'sent-1') // what the page compares with the message it is still showing
+  assert.equal(list[1].end, undefined) // the action goes on
 })

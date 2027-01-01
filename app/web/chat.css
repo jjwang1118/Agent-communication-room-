@@ -1,36 +1,26 @@
-/* the chat column: messages, cards that wait for you, and the message box */
-main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;align-content:stretch;overflow:hidden;container-type:inline-size}
-.comm-head{flex-wrap:wrap;justify-content:space-between;align-content:center;gap:4px 8px;overflow:hidden auto}
-.filter{display:flex;flex-wrap:wrap;gap:6px}
-.filter button{min-height:36px;padding:0 10px;font-size:14px}
-.filter button[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
+/* the conversation in the main agent column, what goes between agents, the cards that wait for you, and the message box */
 .chat-wrap{position:relative;display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--line)}
-.chat{flex:1;min-height:0;overflow:hidden auto;overflow-anchor:none;padding:8px 14px 12px}
+.chat{flex:1;min-height:0;overflow:hidden auto;overflow-anchor:none;padding:8px 18px 12px}
 .chat:focus-visible{outline-offset:-3px}
 .chat-new{right:10px;bottom:8px}
 .chat-earlier{display:block;margin:0 auto 8px;min-height:36px;font-size:14px}
 .chat-note{margin:16px 0;text-align:center;font-size:14px;color:var(--soft)}
-.chat-typing{margin:8px 0 0;font-size:13px;color:var(--violet);overflow-wrap:anywhere}
-.chat-typing p{margin:0}
-.chat-typing .sub{color:#8fb8f5}
-.chat-list{display:flex;flex-direction:column;gap:12px}
+.chat-list{display:flex;flex-direction:column;gap:10px}
 .item{display:flex;flex-direction:column;align-items:flex-start;flex:none}
 .item p{margin:0}
 .item.me{align-items:flex-end}
 .item.date,.item.line{align-items:center;text-align:center;font-size:13px;color:var(--soft);overflow-wrap:anywhere}
 .item.line.bad{color:var(--red)}
 .who{font-size:13px;color:var(--soft);margin-bottom:2px!important;max-width:100%;overflow-wrap:anywhere}
-.bubble{max-width:90%;padding:9px 14px;border-radius:14px;background:#2b2142;font-size:15px;min-width:0;overflow:clip}
+.bubble{max-width:92%;padding:9px 14px;border-radius:14px;background:#2b2142;font-size:15px;min-width:0;overflow:clip}
 /* a table gets all the width there is */
 .bubble:has(.table-wrap){max-width:100%}
 .me .bubble{background:#1c4348}
 /* its light is on the way; an outline changes no size */
 .flying .bubble{outline:1px solid var(--teal)}
-.bubble.sub{background:#1b3d6b}
 .bubble-note{color:var(--soft)}
 .bubble-note.bad{color:var(--red)}
 .msg-clip{max-height:320px;overflow:clip}
-.msg-clip.short{max-height:96px}
 .msg-clip.open{max-height:none}
 .msg-clip.open+.more-full{position:sticky;bottom:6px;z-index:1}
 .msg-clip.tall{mask-image:linear-gradient(#000 calc(100% - 56px),transparent)}
@@ -47,8 +37,23 @@ main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;a
 .result-card{align-self:stretch;border:1px solid var(--line);border-radius:12px;padding:9px 12px;background:var(--bg);font-size:14px}
 .result-only{margin-top:6px!important;font-size:12px;color:var(--soft)}
 
-/* waiting for you */
-.item.waits{align-items:stretch}
+/* thinking and actions: lines without a background */
+.item.proc{align-items:stretch}
+.chat .run,.chat .step{font-size:14px}
+.chat .step{padding:4px 0}
+
+/* what goes between agents: the same bubbles, as wide as the column */
+.talk-wrap{flex:1;border-top:0}
+.talk-wrap .chat{padding:8px 14px 12px}
+.talk-wrap .chat-list{gap:12px}
+.talk-wrap .bubble{max-width:100%}
+.bubble.sub{background:#1b3d6b}
+.msg-clip.short:not(.open){max-height:96px}
+
+/* waiting for you: fixed above the message box, scrolling inside when there is a lot */
+.dock{max-height:40vh;overflow-y:auto;margin-bottom:8px;padding:2px}
+.dock-count{position:sticky;top:-2px;z-index:1;margin:0;padding:4px 0;background:var(--panel);font-size:14px;font-weight:700;color:#ffc878}
+.dock-list{display:flex;flex-direction:column;gap:8px}
 .ask-card{display:flex;flex-direction:column;gap:8px;border:2px solid #ffc878;border-radius:14px;padding:10px 12px;background:var(--bg);font-size:14px;overflow-wrap:anywhere}
 .ask-head{font-weight:700;color:#ffc878}
 .ask-title{font-size:15px}
@@ -77,10 +82,9 @@ main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;a
 .sending{opacity:.6}
 
 /* the message box */
-.composer{border-top:1px solid var(--line);padding:8px 14px 10px;min-height:0}
+.composer{border-top:1px solid var(--line);padding:8px 16px 10px;min-height:0}
 .composer-why{margin:0;font-size:14px;color:var(--soft)}
 .composer-body{position:relative;display:flex;flex-direction:column;gap:6px}
-.pending-bar{width:100%;min-height:32px;margin-bottom:6px;border-color:#ffc878;color:#ffc878;font-size:14px;white-space:normal}
 .composer-top{display:flex;flex-wrap:wrap;gap:6px}
 .to-button,.mode-button{max-width:100%;min-height:30px;padding:0 10px;font-size:13px;color:var(--soft)}
 .to-button{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -88,12 +92,14 @@ main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;a
 .mode-button{white-space:normal}
 .mode-button.auto{border-color:var(--teal);color:var(--teal)}
 .mode-button.auto:hover{border-color:var(--teal)}
-.message{display:block;width:100%;min-height:40px;resize:none;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:8px 12px;font-size:15px;line-height:22px}
+.message{display:block;flex:1 1 240px;min-height:40px;resize:none;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:8px 12px;font-size:15px;line-height:22px}
 .relay,.composer-error,.confirm p{margin:0;font-size:13px;color:var(--soft)}
 .composer-error{color:var(--red)}
-.composer-row{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
-.composer-row button{min-height:38px;font-size:14px}
-.send{background:var(--teal);border-color:var(--teal);color:#0d2826;font-weight:700;min-width:76px}
+.composer-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}
+.composer-buttons{display:flex;justify-content:flex-end;gap:8px;margin-left:auto}
+.composer-row button{min-height:40px;width:48px}
+.send{background:var(--teal);border-color:var(--teal);color:#0d2826}
+.composer .composer-row .interrupt{border-color:#ffc878;color:#ffc878}
 .confirm{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;border:1px solid #ffc878;border-radius:12px;padding:8px}
 .confirm p{flex:1 0 100%;color:var(--ink)}
 .confirm button{min-height:34px;font-size:14px}
@@ -112,11 +118,12 @@ main #comm{grid-template-rows:minmax(var(--head,84px),auto) minmax(0,1fr) auto;a
 .mode-menu .menu-item{grid-template-columns:16px minmax(0,1fr);min-height:40px;white-space:normal}
 .mode-desc{grid-area:2/2;font-size:13px;color:var(--soft)}
 
-/* a narrow column */
+/* narrow columns */
 @container (max-width:290px){
-  .comm-head,.chat,.composer{padding-inline:10px}
-  .comm-head h2{font-size:16px}
-  .filter{gap:4px}
-  .filter button{font-size:13px;padding:0 7px;min-height:32px}
+  .main-head,.chat,.composer{padding-inline:10px}
+  .main-words h2{font-size:16px}
+  .chat .step{flex-wrap:wrap;column-gap:8px}
+  .chat .step>span:first-child{flex-basis:auto}
+  .chat .step>span:last-child{margin-left:auto}
 }
-@media(max-width:1000px){main #comm{grid-template-rows:auto minmax(0,1fr) auto}.comm-head{min-height:52px}}
+@media(max-width:1000px){.chat{padding-inline:12px}}

@@ -68,6 +68,10 @@ jobs:
       - name: Doc-review
         if: ${{ !cancelled() }}
         run: node --test app/test/files.test.mjs app/test/files-fixes.test.mjs app/test/files-random.test.mjs app/test/files-recover.test.mjs app/test/restore.test.mjs
+      # 清單只寫在測試自己建立的暫存資料夾
+      - name: todo-list
+        if: ${{ !cancelled() }}
+        run: node --test app/test/tasks.test.mjs
       - name: usage
         if: ${{ !cancelled() }}
         run: node --test app/test/usage.test.mjs

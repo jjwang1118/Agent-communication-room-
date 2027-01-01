@@ -1,0 +1,84 @@
+/* the TO DO tab, after docs/samples/right-tabs.html */
+.todo{flex:1;display:flex;flex-direction:column;min-height:0;font-size:15px}
+.todo-scroll{flex:1;min-height:0;overflow:hidden auto;overflow-anchor:none;scrollbar-gutter:stable;padding:16px 14px}
+.todo p{margin:0}
+.todo ul,.todo ol{list-style:none;margin:0;padding:0}
+.todo button{min-height:28px;border-radius:8px;font-size:13px;padding:0 10px}
+.todo-why,.todo-empty{color:var(--soft);font-size:14px;overflow-wrap:anywhere}
+.todo-empty{margin-bottom:8px!important}
+.sumup{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.sumup b,.sumup small{display:block;font-weight:600}.sumup small{font-weight:400;font-size:12.5px;color:var(--soft)}
+.sumup svg{width:42px;height:42px;flex:none;transform:rotate(-90deg)}
+.sumup circle{fill:none;stroke:#241d35;stroke-width:4}
+.sumup .ring-done{stroke:var(--teal);stroke-linecap:round}
+.sumup.none .ring-done{display:none}
+.todo .removed li{padding:8px 12px;margin-bottom:10px;border:1px dashed var(--line);border-radius:12px;overflow-wrap:anywhere}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.todo .yes{background:var(--teal);border-color:var(--teal);color:#0d2826;font-weight:700}
+
+.task{position:relative;border-bottom:1px solid #1d172b;overflow-wrap:anywhere}
+.task:focus-visible{outline-offset:-2px}
+.task-main{display:flex;gap:11px;align-items:flex-start;padding:10px 4px}
+.task-body{flex:1;min-width:0}
+.task-title{display:block}
+.task-note,.task .date{display:block;font-size:12.5px;color:var(--soft)}
+.task .date{padding-top:2px;flex:none}
+.task .mark{flex:none;width:18px;height:18px;margin-top:2px;border-radius:50%;border:1.5px solid #5d5179;display:grid;place-items:center;font:700 11px/1 sans-serif;font-style:normal}
+.task.doing .mark{border-color:var(--teal)}
+.task.doing .mark::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--teal);animation:p 1.4s infinite alternate}
+.task.doing.stopped .mark::after{animation:none}
+.task.done{color:#8478a0}
+.task.done .mark{border-color:transparent;background:#1c3a3c;color:var(--teal)}
+.task.done .mark::after{content:"✓"}
+.task .side{flex:none;min-height:26px;border-color:transparent;background:#1d1830;color:var(--soft)}
+.task .side:hover:not(:disabled){color:var(--ink);border-color:var(--violet)}
+/* edit and delete show up when you are on the row */
+.task-tools{display:flex;flex:none;opacity:0}
+.task:hover .task-tools,.task:focus-within .task-tools{opacity:1}
+.task .task-tool{width:28px;padding:0;border-color:transparent;color:var(--soft)}
+.task .task-tool .icon{width:16px;height:16px}
+/* they take no width: on a row they lie over the end of the text, on a card in its corner */
+.task:not(.check) .task-tools{width:0;margin-left:-11px;justify-content:flex-end}
+.task:not(.check) .task-tool{flex:none;background:var(--panel)}
+.task:not(.check):not(:hover):not(:focus-within) .task-tools{pointer-events:none}
+.task.check .task-tools{position:absolute;top:6px;right:6px}
+@media(hover:none){.task-tools{opacity:1}.task:not(.check) .task-tools{width:auto;margin-left:0}.task:not(.check):not(:hover):not(:focus-within) .task-tools{pointer-events:auto}}
+.task.check{border:0;border-radius:12px;background:linear-gradient(#ffc87817,#ffc8780d);box-shadow:inset 3px 0 0 #ffc878;margin-bottom:10px}
+.task.check .task-main{padding:12px 10px 12px 14px;gap:6px}
+.task.check b{font-weight:600}
+.task .cap{color:#ffc878;font-size:12.5px;margin-bottom:2px}
+.task-result{color:var(--soft);font-size:13.5px}
+.task.check .acts button{min-height:32px;padding:0 16px}
+.task .task-open{display:block;width:100%;min-height:0;padding:0;border:0;border-radius:4px;text-align:left;white-space:normal;font-size:15px;overflow-wrap:anywhere}
+.steps{display:flex;gap:4px;margin-top:7px}
+.steps i{flex:1;height:3px;border-radius:2px;background:#2a2340}
+.steps i.done{background:var(--teal)}.steps i.cur{background:var(--teal);opacity:.5}
+.todo .task-all{margin-top:8px;font-size:13.5px}
+.task-all li::before{content:"○ ";color:var(--soft)}
+.task-all li.done{color:var(--soft)}.task-all li.done::before{content:"✓ ";color:var(--teal)}
+.task-error,.task-why{margin-top:6px!important;font-size:13px;color:var(--red)}
+.proposal{margin-top:6px;font-size:13px;color:var(--violet)}
+.proposal .acts{margin-top:4px;color:var(--ink)}
+.task.edit .task-main{display:none}
+.todo .task.unread .task-main button{visibility:hidden}
+/* the same sides on a row and on a card: the box does not shift when the thing moves between them */
+.task-editor:not(:empty){padding:6px 12px 10px 14px}
+.task.check .task-editor:not(:empty){padding-top:0;padding-bottom:12px}
+.todo .todo-input{display:block;width:100%;border:1px solid var(--teal);border-radius:8px;background:var(--bg);padding:6px 10px;font-size:15px}
+.todo textarea.todo-input{height:64px;resize:vertical}
+.task.drag{opacity:.35}
+.task.before{box-shadow:0 -3px 0 -1px var(--teal)}.task.after{box-shadow:0 3px 0 -1px var(--teal)}
+.todo .plus,.todo .see-all{display:block;width:100%;margin-top:10px;border:0;color:var(--soft);text-align:left;padding:4px;font-size:14px}
+.todo .plus:hover,.todo .see-all:hover{color:var(--teal)}
+.todo .plus{min-height:34px}
+.todo-scroll>.todo-input{margin-top:10px}
+.todo-bad{margin-top:14px!important;font-size:12.5px;color:#ffc878}
+.todo-foot{flex:none;padding:0 14px}
+.todo-error{padding:6px 0;font-size:13px;color:var(--red);overflow-wrap:anywhere}
+.undo{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;font-size:13px;color:var(--soft)}
+.undo span{overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){.task .mark::after{animation:none!important}}
+/* how many wait for you, on the tab: seen also when the column is folded away */
+.tabs .tab{position:relative}
+.tab .badge{position:absolute;top:-7px;right:-5px;min-width:18px;padding:0 5px;border-radius:9px;background:#ffc878;color:#2a1c00;font:700 12px/18px sans-serif}
+.shut .tabs .tab .badge{right:-4px}

@@ -76,7 +76,7 @@ export function request(port, url, { method = 'GET', headers = {}, body } = {}) 
   })
 }
 
-export async function openWindow(port, token, { drawn = false } = {}) {
+export async function openWindow(port, token, { drawn = false, window } = {}) {
   const headers = { 'x-console-key': token }
   const w = { conn: '', list: null, out: {}, seq: {}, resets: {}, replayed: {}, sizes: {}, events: 0, clears: 0, ended: false, autoAck: true }
   const screens = {}
@@ -117,7 +117,7 @@ export async function openWindow(port, token, { drawn = false } = {}) {
     headers: { ...headers, origin: `http://127.0.0.1:${port}`, ...extra } })
   w.watch = async (project, have) => {
     w.list = null
-    await w.post('watch', { project, have })
+    await w.post('watch', { project, have, window })
     return until(() => w.list?.project === project && w.list, 'the list')
   }
   w.create = async (project, kind, more = {}) => {

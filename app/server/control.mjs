@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { findClaude } from './claude-path.mjs'
 import { folderKey } from './sessions.mjs'
 import { readJson, writeJson } from './settings.mjs'
+import { rulesFile } from './tasks.mjs'
 import { toolArgs } from './transcript.mjs'
 import { plainTool } from '../web/plain-tool.js'
 import { otherCommands, parseCommand, knownCommand } from '../web/command-list.js'
@@ -54,18 +55,9 @@ export function killTree(child, spawn) {
   } else child.kill()
 }
 
-export const claudeArgs = id => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-  '--permission-prompt-tool', 'stdio', '--include-partial-messages', '--resume', id]
-
-// --resume looks the session up under the folder it was started in, which may be above where it is now
-export function startFolder(cwd, file) {
-  if (!file) return cwd
-  const name = path.basename(path.dirname(file)).toLowerCase()
-  for (let folder = cwd; ; folder = path.dirname(folder)) {
-    if (folder.replace(/[^a-z0-9]/gi, '-').toLowerCase() === name) return folder
-    if (path.dirname(folder) === folder) return cwd
-  }
-}
+// `rules` is a file of instructions about the project's list, for a project that has one
+export const claudeArgs = (id, rules) => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+  '--permission-prompt-tool', 'stdio', '--include-partial-messages', '--resume', id, ...rules ? ['--append-system-prompt-file', rules] : []]
 
 const str = value => typeof value === 'string' ? value : ''
 const clip = (value, max = DETAIL) => value.length > max ? `${value.slice(0, max)}\n…（內容太長，後面沒有顯示）` : value
@@ -159,13 +151,23 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
   function record(id) {
     let r = records.get(id)
     if (!r) records.set(id, r = { id, proc: null, starting: null, outbox: [], cards: [], notes: [], seen: new Set(), events: new Set(),
-      commands: null, models: null, model: '', fullModel: '', replied: 0, chain: Promise.resolve(), running: false, tasks: 0, names: new Map(), live: null, liveSeq: 0, turnAt: 0, leaving: false, idle: null, released: 0, stopped: '',
+      watched: new Map(), commands: null, models: null, model: '', fullModel: '', replied: 0, chain: Promise.resolve(), running: false, tasks: 0, names: new Map(), live: null, liveSeq: 0, turnAt: 0, leaving: false, idle: null, released: 0, stopped: '',
       // the mode Claude Code says is in use; what was picked is in `choices`
       mode: '', modeRev: 0, switching: null, kept: '', picked: 0, pickedWhileOpening: false, modeLine: null, planAllowed: false, unswitched: 0, looking: null, resend: false, modeRefused: '', openedWith: '' })
     return r
   }
   const session = id => store.snapshot().sessions.find(s => s.id === id)
-  const changed = r => { settle(r); onChange(r.id) }
+  const changed = r => { settle(r); tell(r); onChange(r.id) }
+  // those waiting to hear what became of a message; nothing is said while the program is going
+  function tell(r) {
+    if (closed) return
+    for (const [uuid, told] of r.watched) {
+      const m = r.outbox.find(o => o.uuid === uuid)
+      if (m && m.state !== 'done' && m.state !== 'failed') continue
+      r.watched.delete(uuid)
+      try { told(m?.state === 'failed' ? m.reason : '') } catch {}
+    }
+  }
   const busy = r => r.running || r.outbox.some(m => UNRESOLVED.has(m.state))
   const active = r => !!r.starting || (!!r.proc && (busy(r) || r.tasks > 0 || r.cards.length > 0 || !!r.switching))
   const held = r => !!r && (!!r.proc || !!r.starting)
@@ -260,6 +262,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     r.modeRev = stamp()
     r.planAllowed = false
     r.leaving = false
+    tell(r)
     onLive(r.id, null)
     onChange(r.id)
   }
@@ -650,14 +653,14 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     if (s.remote) throw new Refused(WHY.remote)
     const program = claude === undefined ? findClaude({ env }) : claude
     if (!program) throw new Refused(WHY.claude)
-    const cwd = startFolder(s.folder, store.transcript(r.id)?.file)
+    const cwd = s.folder
     try { if (!fs.statSync(cwd).isDirectory()) throw new Error() } catch { throw new Refused(WHY.folder) }
     // checked again at the last moment; nothing is awaited between this and starting
     if (await others(r.id)) throw new Refused(WHY.elsewhere)
     if (closed || frozen) throw new Refused(WHY.updating)
     let child
     try {
-      child = spawn(program.command, [...program.args, ...claudeArgs(r.id)], { cwd, env: cleanEnv(env), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      child = spawn(program.command, [...program.args, ...claudeArgs(r.id, rulesFile(cwd))], { cwd, env: cleanEnv(env), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
     } catch { throw new Refused(WHY.start) }
     if (child.pid) own.add(child.pid)
     let exit
@@ -843,6 +846,21 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
 
   return {
     send, setModel, setMode, answer, interrupt, poll,
+    // waits until a message has been handed over; the reason when it could not be
+    async delivered(id, uuid) {
+      const r = records.get(id)
+      if (!r) return ''
+      await r.chain
+      const m = r.outbox.find(o => o.uuid === uuid)
+      return m?.state === 'failed' ? m.reason : ''
+    },
+    // calls back once: '' when the message's turn is over, else why it did not go through
+    watch(id, uuid, told) {
+      const r = records.get(id)
+      if (!r) return
+      r.watched.set(uuid, told)
+      tell(r)
+    },
     // what the list shows for a session: null when it says nothing
     status(id) {
       const r = records.get(id)

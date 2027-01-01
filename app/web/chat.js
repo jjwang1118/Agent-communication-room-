@@ -1,5 +1,7 @@
-// Turns the main agent's steps, and what the server says about a taken-over session, into the chat.
+// Turns the main agent's steps, and what the server says about a taken-over session, into two lists: your
+// conversation with the main agent, and what goes between it and its subagents.
 // Pure functions, also run by the tests.
+import { foldRun } from './log-groups.js'
 import { modelName } from './subagent-pick.js'
 
 export const relayText = (name, id, text) => `請用 SendMessage 把下面這段話原樣轉達給 subagent「${name.replace(/」/g, '')}」（agentId: ${id}），轉達後簡短回我一句：\n\n${text}`
@@ -28,39 +30,30 @@ export function matchSent(steps, outbox) {
   return found
 }
 
-// True once the transcript has the words that were arriving. A piece that was cut off, or that another
-// has followed (`old`, its end may never have been sent), is there when the file has any part of it.
-export const liveWritten = (steps, live) => !!live && steps.some(s => {
-  // never what an earlier turn said, even in the same words
-  if (s.k !== 'reply' || s.t < Math.max(live.t - 2000, live.since ?? 0)) return false
-  if (sameText(s, live.text) || (live.done && s.t >= live.t)) return true
-  // a part is only looked for before your next message
-  if (!(live.stopped || live.old) || s.t < live.t || steps.some(y => y.k === 'you' && y.t > live.t && y.t <= s.t)) return false
-  const written = norm(s.text), shown = norm(live.text)
-  return written.startsWith(shown) || shown.startsWith(written)
-})
+// The step with which the transcript has the words that were arriving, if it has them yet. A piece that was
+// cut off, or that another has followed (`old`, its end may never have been sent), is there when the file has any part of it.
+export function writtenAs(steps, live) {
+  return !live ? undefined : steps.find(s => {
+    // never what an earlier turn said, even in the same words
+    if (s.k !== 'reply' || s.t < Math.max(live.t - 2000, live.since ?? 0)) return false
+    if (sameText(s, live.text) || (live.done && s.t >= live.t)) return true
+    const written = norm(s.text), shown = norm(live.text)
+    // written down before the last piece said it was done
+    if (s.t >= live.t && shown && written.startsWith(shown)) return true
+    // a part is only looked for before your next message
+    if (!(live.stopped || live.old) || s.t < live.t || steps.some(y => y.k === 'you' && y.t > live.t && y.t <= s.t)) return false
+    return written.startsWith(shown) || shown.startsWith(written)
+  })
+}
+export const liveWritten = (steps, live) => !!writtenAs(steps, live)
 
-// Puts a piece of the reply where it happened: before what was said or asked after it began. It takes
-// the place of what its own turn said before, as only the newest words of a turn are listed.
+// puts a piece of the reply where it happened: before what was said or asked after it began
 function placeLive(items, live) {
   let at = items.findIndex(i => i.type === 'me' ? live.later?.includes(i.uuid ?? i.step.u) || i.t > live.t : i.t > live.t)
   if (at < 0) at = items.length
-  let key = null
-  for (let n = at - 1; n >= 0 && items[n].type !== 'me'; n--) {
-    const item = items[n]
-    if (item.type !== 'reply' || item.t < (live.since ?? 0)) continue
-    key = item.key
-    items.splice(n, 1)
-    at--
-    break
-  }
-  if (!key) {
-    const last = items.slice(0, at).findLast(i => i.type === 'me')
-    key = `r${last ? last.step?.i ?? 'live' : 'head'}`
-    if (items.some(i => i.key === key)) key = `rlive${live.id}`
-  }
-  items.splice(at, 0, { type: 'reply', key, t: live.t, live })
+  items.splice(at, 0, { type: 'reply', key: liveKey(live), t: live.t, live })
 }
+const liveKey = live => `w${live.id}:${live.t}`
 
 const PROCESSING = new Set(['opening', 'sent', 'read', 'queued'])
 const isDispatch = step => step.k === 'tool' && (step.name === 'Agent' || step.name === 'Task')
@@ -73,7 +66,14 @@ function agentOf(names, id, name) {
   return same.length === 1 ? same[0] : null
 }
 
-// something said between agents, as a bubble: `from` is who speaks, `need` what has to be fetched first
+function speaker(names, given, fallback) {
+  // a name that was put where an id belongs says no more than the name
+  const id = names.byId.has(given) || !names.agents.some(a => a.name === given) ? given : undefined
+  const agent = agentOf(names, id, fallback), name = agent?.name ?? fallback, model = modelName(agent?.model)
+  return { from: 'sub', name, a: id ?? agent?.id, who: model ? `${name}・${model}` : name }
+}
+
+// Something said between agents, as a bubble: `from` is who speaks, `need` what has to be fetched first
 function said(step, names) {
   if (isDispatch(step)) {
     const name = step.args?.description || 'subagent'
@@ -96,37 +96,13 @@ function said(step, names) {
     : { ...entry, status: step.status, need: step.said ? { content: true } : null }
 }
 
-function speaker(names, given, fallback) {
-  // a name that was put where an id belongs says no more than the name
-  const id = names.byId.has(given) || !names.agents.some(a => a.name === given) ? given : undefined
-  const agent = agentOf(names, id, fallback), name = agent?.name ?? fallback, model = modelName(agent?.model)
-  return { from: 'sub', name, a: id ?? agent?.id, who: model ? `${name}・${model}` : name }
-}
-
-// What happened, in order. A round ends at your next message, or where the agent was woken after replying.
-function fromSteps(steps, names) {
+// What goes between agents, in order.
+function talkFrom(steps, names) {
   const out = []
-  let round = 'head', reply = null, replyAt = 0, lastWork = ''
-  // where it was said: what was sent to a subagent afterwards stays below it
-  const flush = () => { if (reply) out.splice(replyAt, 0, { type: 'reply', key: `r${round}`, t: reply.t, step: reply, round }); reply = null }
   for (const step of steps) {
     const entry = said(step, names)
-    if (step.k === 'you') {
-      flush()
-      round = step.i
-      lastWork = ''
-      const relay = parseRelay(step.text)
-      out.push({ type: 'me', key: `m${step.i}`, t: step.t, step, text: relay?.text ?? step.text, to: relay?.to ?? null })
-    } else if (step.k === 'peer' || step.k === 'done' || isDispatch(step) || isSend(step)) {
-      if ((step.k === 'peer' || step.k === 'done') && lastWork === 'reply') { flush(); round = `a${step.i}`; lastWork = '' }
-      if (entry) out.push({ type: 'entry', key: `e${step.i}`, t: step.t, step, ...entry })
-      if (step.k === 'tool') lastWork = 'tool' // still working: what was said before is not the end
-    } else if (step.k === 'reply') { reply = step; replyAt = out.length; lastWork = 'reply' }
-    else if (step.k === 'stop') { flush(); out.push({ type: 'line', key: `s${step.i}`, t: step.t, text: '你中斷了' }) }
-    else if (step.k === 'compact') out.push({ type: 'line', key: `s${step.i}`, t: step.t, text: '對話太長，已整理成摘要' })
-    else if (step.k === 'tool' || step.k === 'think') lastWork = step.k
+    if (entry) out.push({ type: 'entry', key: `e${step.i}`, t: step.t, step, ...entry })
   }
-  flush()
   // the report of a call that was waited for shows when it came in, not where it was sent out
   for (const step of steps.filter(s => isDispatch(s) && s.back).sort((a, b) => a.end - b.end)) {
     const t = step.end ?? step.t, at = out.findIndex(i => i.t > t)
@@ -137,17 +113,58 @@ function fromSteps(steps, names) {
   return out
 }
 
-const about = (item, filter) => item.type === 'entry' ? item.a === filter.id || (!item.a && item.name === filter.name)
-  : item.type === 'me' ? item.to?.id === filter.id : false
+// What happened, in order. Thinking and actions between two things that are shown make one block.
+function fromSteps(steps, { live, isRunOpen }) {
+  const out = []
+  let run = []
+  const flush = () => {
+    // thinking alone shows nothing: the title row already says it
+    if (run.some(s => s.k === 'tool')) {
+      const lines = []
+      foldRun(run, live, isRunOpen, line => lines.push(line))
+      out.push({ type: 'proc', key: `g${run[0].i}`, t: run[0].t, run: lines.find(l => l.type === 'run') ?? null, rows: lines.filter(l => l.type === 'step') })
+    }
+    run = []
+  }
+  const push = item => { flush(); out.push(item) }
+  for (const step of steps) {
+    // dispatching and messaging are part of the process too
+    if (step.k === 'think' || step.k === 'tool') { run.push(step); continue }
+    if (step.k === 'you') {
+      const relay = parseRelay(step.text)
+      push({ type: 'me', key: `m${step.i}`, t: step.t, step, text: relay?.text ?? step.text, to: relay?.to ?? null })
+    } else if (step.k === 'reply') push({ type: 'reply', key: `y${step.i}`, t: step.t, step })
+    else if (step.k === 'stop') push({ type: 'line', key: `s${step.i}`, t: step.t, text: '你中斷了' })
+    else if (step.k === 'compact') push({ type: 'line', key: `s${step.i}`, t: step.t, text: '對話太長，已整理成摘要' })
+    // what a subagent says is not here, and does not cut a block in two
+  }
+  flush()
+  return out
+}
 
 const dayOf = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}` }
 const dayWords = (t, now) => {
   const d = new Date(t), year = d.getFullYear() === new Date(now).getFullYear() ? '' : `${d.getFullYear()} 年 `
   return `${year}${d.getMonth() + 1} 月 ${d.getDate()} 日`
 }
+// a line wherever the day changes
+function dated(items, now) {
+  const out = []
+  let day = dayOf(now)
+  for (const item of items) {
+    if (dayOf(item.t) !== day) {
+      day = dayOf(item.t)
+      out.push({ type: 'date', key: `d${day}-${item.key}`, text: dayWords(item.t, now) })
+    }
+    out.push(item)
+  }
+  return out
+}
 
-// `turns` is how many of your messages to go back; `more` says something older is not shown
-export function chatItems({ steps = [], outbox = [], notes = [], lives = [], agents = [], filter = null, turns = 20, now = Date.now() }) {
+// `turns` is how many of your messages to go back; `more` says something older is not shown. `live`: the
+// session is at work; `isRunOpen(steps)`: that block is unfolded; `keys` (step number -> key) is kept by
+// the caller, so that a reply keeps the key it had while its words were arriving.
+export function chatItems({ steps = [], outbox = [], notes = [], lives = [], agents = [], turns = 20, now = Date.now(), live = false, isRunOpen = () => false, keys = new Map() }) {
   // ids of the subagents these steps dispatched, so they are known before the list is
   const names = { byId: new Map(agents.map(a => [a.id, a])), agents, ids: new Set() }
   for (const s of steps) if (isDispatch(s) && s.a) names.ids.add(s.a)
@@ -155,7 +172,7 @@ export function chatItems({ steps = [], outbox = [], notes = [], lives = [], age
   const yours = steps.filter(s => s.k === 'you'), cut = yours.length > turns
   const from = cut ? steps.indexOf(yours.at(-turns)) : 0
   const shown = steps.slice(from)
-  let items = fromSteps(shown, names)
+  const items = fromSteps(shown, { live, isRunOpen })
 
   const matched = matchSent(steps, outbox), waiting = [], settled = []
   for (const entry of outbox) {
@@ -179,20 +196,16 @@ export function chatItems({ steps = [], outbox = [], notes = [], lives = [], age
 
   // what is not in the file yet, in the order it was sent; the words arriving then go by time
   items.push(...waiting.sort((a, b) => a.t - b.t))
-  for (const live of [...lives].sort((a, b) => a.t - b.t || a.id - b.id)) {
-    if (live.text && !(cut && live.t < oldest) && !liveWritten(steps, live)) placeLive(items, live)
+  const taken = new Set(keys.keys())
+  for (const piece of [...lives].sort((a, b) => a.t - b.t || a.id - b.id)) {
+    if (!piece.text) continue
+    const written = writtenAs(steps, piece)
+    if (written) {
+      if (!taken.has(written.i) && ![...keys.values()].includes(liveKey(piece))) keys.set(written.i, liveKey(piece))
+      taken.add(written.i)
+    } else if (!(cut && piece.t < oldest)) placeLive(items, piece)
   }
+  for (const item of items) if (item.type === 'reply' && item.step && keys.has(item.step.i)) item.key = keys.get(item.step.i)
 
-  if (filter) items = items.filter(i => about(i, filter))
-
-  const dated = []
-  let day = dayOf(now)
-  for (const item of items) {
-    if (dayOf(item.t) !== day) {
-      day = dayOf(item.t)
-      dated.push({ type: 'date', key: `d${day}-${item.key}`, text: dayWords(item.t, now) })
-    }
-    dated.push(item)
-  }
-  return { items: dated, more: cut }
+  return { items: dated(items, now), talk: dated(talkFrom(shown, names), now), more: cut }
 }

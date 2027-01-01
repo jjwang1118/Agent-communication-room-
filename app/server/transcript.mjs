@@ -237,11 +237,12 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     const name = labels.get(from) || str(origin?.name) || (/^a[0-9a-f]{12,}$/i.test(from) ? 'subagent' : from) || '另一個 session'
     const said = str(origin?.handbackReportText) || str(origin?.body) || tag(content, 'agent-message') || content
     // a report comes wrapped in a notice meant for the model; people only need the report
-    const lines = said.replace(/\r\n?/g, '\n')
-    const body = lines.trimStart().startsWith('[Subagent hand-back]') ? lines.replace(/^[\s\S]*?The report follows:[ \t]*\n?/, '') : lines
+    const lines = said.replace(/\r\n?/g, '\n'), wrapped = lines.trimStart().startsWith('[Subagent hand-back]')
+    const report = wrapped || origin?.handback === true || !!str(origin?.handbackReportText)
+    const body = wrapped ? lines.replace(/^[\s\S]*?The report follows:[ \t]*\n?/, '') : lines
     // only an id: `from` can be just a name
     const a = agentId(origin?.senderTaskId) || (labels.has(from) || /^a[0-9a-f]{12,}$/i.test(from) ? agentId(from) : '')
-    settle(add('peer', time, { name: clip(name, 80), ...(a && { a }), ...message(dedent(body.replace(/^(?:[ \t]*\n)+/, ''))) }))
+    settle(add('peer', time, { name: clip(name, 80), ...(a && { a }), ...(report && { report }), ...message(dedent(body.replace(/^(?:[ \t]*\n)+/, ''))) }))
   }
 
   const ENDED = { completed: 'completed', failed: 'failed', killed: 'killed', stopped: 'killed' }
@@ -365,7 +366,8 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     if (a.commandMode === 'task-notification' || text.startsWith('<task-notification')) notice(text, time, true)
     else if (subagent && fromAbove(a.origin)) told(text, time)
     else if (kind === 'peer' || kind === 'coordinator') peer(a.origin, text, time)
-    else if (kind === 'human' && !a.isMeta) typed(text, time, true, true)
+    // newer versions of Claude Code leave out where it came from when you typed it
+    else if (!a.isMeta && (kind === 'human' || (!kind && a.commandMode === 'prompt'))) typed(text, time, true, kind === 'human')
   }
 
   function take(line) {

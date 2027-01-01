@@ -49,7 +49,7 @@ export function createView(libs, build, host) {
   const follow = (event, address) => openLink(event, address, () => host.note('這個網址打不開'))
   const term = new libs.Terminal({
     allowProposedApi: true, // search highlighting needs it
-    fontFamily: color('--mono'), fontSize: 14, lineHeight: 1.25,
+    fontFamily: color('--mono'), fontSize: 14, lineHeight: 1, // more would leave gaps in frames and block pictures
     reflowCursorLine: true, // the newer conpty does not redraw the line being typed after a change of width
     scrollback: 5000, cursorBlink: !reducedMotion.matches, cursorInactiveStyle: 'outline',
     minimumContrastRatio: 4.5, theme: theme(),

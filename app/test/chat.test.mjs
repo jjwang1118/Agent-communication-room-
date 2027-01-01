@@ -7,20 +7,54 @@ const T = Date.parse('2026-01-02T10:00:00')
 let i = 0
 const step = (k, extra = {}) => ({ i: i++, k, t: T + i * 1000, ...extra })
 const tool = (name, args) => step('tool', { name, args, res: { k: 'ok' } })
-const chat = (steps, extra = {}) => chatItems({ steps, now: T + 100000, ...extra }).items
-const shape = items => items.map(x => x.type === 'entry' ? x.who : x.type === 'reply' ? `reply:${x.live?.text ?? x.step.text}` : `${x.type}:${x.text}`)
+const both = (steps, extra = {}) => chatItems({ steps, now: T + 100000, ...extra })
+const chat = (steps, extra) => both(steps, extra).items
+const talk = (steps, extra) => both(steps, extra).talk
+const said = x => x.live?.text ?? x.step.text
+const shape = items => items.map(x => x.type === 'reply' ? `reply:${said(x)}`
+  : x.type === 'proc' ? `proc:${x.run?.words ?? x.rows.map(r => r.step.name).join()}` : `${x.type}:${x.text}`)
+// who is speaking, and what is in the bubble or still has to be fetched for it
+const bubbles = items => items.map(x => `${x.who}|${x.text ?? x.status ?? ''}${x.need ? `|${x.need.detail ?? 'content'}` : ''}`)
 
 import { reveal, commandWarnings } from '../web/card-checks.js'
 import { stepRow, yourWords } from '../web/plain-tool.js'
-test('only the last reply of each turn; every message between agents is its own bubble', () => {
+test('the conversation holds your words and every reply; what agents say to each other is the other list', () => {
   i = 0
   const agents = [{ id: 'a1', name: '甲', model: 'claude-sonnet-5-6' }, { id: 'a2', name: '乙' }]
   const steps = [step('you', { text: '做這個' }), step('reply', { text: '先看看' }), tool('Agent', { description: '甲' }), tool('Agent', { description: '乙' }),
-    step('done', { name: '甲', a: 'a1', status: 'completed', handed: true }), step('peer', { name: '甲', a: 'a1', text: '回報' }), step('reply', { text: '好了' }),
+    step('done', { name: '甲', a: 'a1', status: 'completed', handed: true }), step('peer', { name: '甲', a: 'a1', report: true, text: '找到 1 個問題' }), step('reply', { text: '好了' }),
     step('done', { name: '乙', a: 'a2', status: 'failed' }), step('reply', { text: '乙失敗了' }), step('stop'), step('you', { text: '再來' })]
-  const items = chat(steps, { agents })
-  assert.deepEqual(shape(items), ['me:做這個', '主 agent → 甲', '主 agent → 乙', '甲・Sonnet 5.6', 'reply:好了', '乙', 'reply:乙失敗了', 'line:你中斷了', 'me:再來'])
-  assert.deepEqual(items.filter(x => x.type === 'entry').map(x => [x.from, x.need]), [['main', { detail: '交代的內容' }], ['main', { detail: '交代的內容' }], ['sub', undefined], ['sub', null]])
+  const got = both(steps, { agents })
+  assert.deepEqual(shape(got.items), ['me:做這個', 'reply:先看看', 'proc:派出 2 個 subagent', 'reply:好了', 'reply:乙失敗了', 'line:你中斷了', 'me:再來'])
+  assert.deepEqual(bubbles(got.talk), ['主 agent → 甲||交代的內容', '主 agent → 乙||交代的內容', '甲・Sonnet 5.6|找到 1 個問題', '乙|failed'])
+  assert.deepEqual(got.talk.map(x => x.from), ['main', 'main', 'sub', 'sub'])
+})
+
+test('thinking and actions between two shown things make one block; thinking alone shows nothing', () => {
+  i = 0
+  const think = () => step('think', { ms: 500 })
+  const steps = [step('you', { text: '問' }), think(), step('reply', { text: '一' }), think(), tool('Read', { file: 'a' }), tool('Bash', {}), think(),
+    step('reply', { text: '二' }), tool('Grep', {}), think(), step('reply', { text: '三' }), tool('Bash', {}), tool('SendMessage', { to: '甲' }), tool('Bash', {})]
+  assert.deepEqual(shape(chat(steps)), ['me:問', 'reply:一', 'proc:讀取 1 個檔案、執行 1 個指令', 'reply:二', 'proc:Grep', 'reply:三', 'proc:執行 2 個指令、傳出 1 則訊息'])
+  const block = chat(steps).find(x => x.type === 'proc')
+  assert.deepEqual([block.run.open, block.rows.length], [false, 0]) // nothing is made for what is folded
+  const open = chat(steps, { isRunOpen: () => true }).find(x => x.type === 'proc')
+  assert.deepEqual(open.rows.map(r => r.step.k), ['think', 'tool', 'tool', 'think'])
+  // neither a report nor a background command ending cuts a block in two
+  const through = chat([step('you', { text: '問' }), tool('Bash', {}), step('peer', { name: '甲', a: 'a1', report: true, text: '好' }),
+    step('done', { name: '跑測試', a: 'b7', status: 'completed' }), tool('Bash', {})])
+  assert.deepEqual(shape(through), ['me:問', 'proc:執行 2 個指令'])
+})
+
+test('the action in progress stays under the folded line, and joins it once done', () => {
+  i = 0
+  const running = step('tool', { name: 'Bash', args: {} })
+  const steps = [step('you', { text: '問' }), tool('Read', { file: 'a' }), tool('Read', { file: 'b' }), running]
+  const [, block] = chat(steps, { live: true })
+  assert.deepEqual([block.run.words, block.rows.map(r => r.step)], ['讀取 2 個檔案', [running]])
+  const [, after] = chat([...steps.slice(0, 3), { ...running, res: { k: 'fail' }, end: running.t + 1 }], { live: true })
+  assert.deepEqual([after.run.words, after.run.failed, after.rows], ['讀取 2 個檔案、執行 1 個指令', 1, []])
+  assert.equal(after.key, block.key)
 })
 
 test('one report from two sources shows once; other ends say what there is to fetch', () => {
@@ -29,9 +63,11 @@ test('one report from two sources shows once; other ends say what there is to fe
   const done = extra => step('done', { name: '甲', a: 'a1', status: 'completed', ...extra })
   const steps = [done({ handed: true }), done({ said: true, dup: true }), done({ said: true }), done(),
     done({ status: 'killed', handed: true }), step('done', { name: '跑測試', a: 'b7', status: 'completed' })]
-  assert.deepEqual(chat(steps, { agents }).map(x => [x.status, x.need]), [['completed', { content: true }], ['completed', null], ['killed', null]])
+  assert.deepEqual(talk(steps, { agents }).map(x => [x.status, x.need]), [['completed', { content: true }], ['completed', null], ['killed', null]])
   // the list is not here yet: a dispatch still says whose the notice is
-  assert.equal(chat([step('tool', { name: 'Agent', args: { description: '甲' }, a: 'a9' }), step('done', { name: '甲', a: 'a9', status: 'failed' })]).length, 2)
+  assert.equal(talk([step('tool', { name: 'Agent', args: { description: '甲' }, a: 'a9' }), step('done', { name: '甲', a: 'a9', status: 'failed' })]).length, 2)
+  // another session's message is there too
+  assert.deepEqual(bubbles(talk([step('peer', { name: '別的 session', text: '嗨' })])), ['別的 session|嗨'])
 })
 
 test('subagents with the same name are told apart by id', () => {
@@ -39,20 +75,21 @@ test('subagents with the same name are told apart by id', () => {
   const agents = [{ id: 'a1', name: '查', model: 'claude-opus-5-6' }, { id: 'a2', name: '查', model: 'haiku' }]
   const steps = [step('tool', { name: 'Agent', args: { description: '查' }, a: 'a1' }), step('tool', { name: 'Agent', args: { description: '查' }, a: 'a2' }),
     tool('SendMessage', { to: 'a2' }), step('peer', { name: '查', a: 'a1', text: '一' }), step('peer', { name: '查', a: 'a2', text: '二' })]
-  assert.deepEqual(shape(chat(steps, { agents })), ['主 agent → 查', '主 agent → 查', '主 agent → 查', '查・Opus 5.6', '查・Haiku'])
-  assert.deepEqual(chat(steps, { agents, filter: agents[1] }).map(x => x.step.i), [1, 2, 4])
+  assert.deepEqual(talk(steps, { agents }).map(x => x.a), ['a1', 'a2', 'a2', 'a1', 'a2'])
+  assert.deepEqual(talk(steps, { agents }).slice(3).map(x => x.who), ['查・Opus 5.6', '查・Haiku'])
 })
 
 test('the report of a call that was waited for shows when it came in', () => {
   i = 0
   const call = step('tool', { name: 'Agent', args: { description: '甲' }, a: 'a1', back: 'completed' })
   call.end = call.t + 5000
-  const items = chat([call, { ...step('reply', { text: '中間' }), t: call.t + 100 }, { ...step('stop'), t: call.t + 9000 }], { agents: [{ id: 'a1', name: '甲' }] })
-  assert.deepEqual(shape(items), ['主 agent → 甲', 'reply:中間', '甲', 'line:你中斷了'])
+  const other = { ...step('peer', { name: '甲', a: 'a1', text: '中途' }), t: call.t + 100 }
+  const items = talk([call, other], { agents: [{ id: 'a1', name: '甲' }] })
+  assert.deepEqual(items.map(x => x.key), [`e${call.i}`, `e${other.i}`, `b${call.i}`])
   assert.deepEqual([items[2].t, items[2].need], [call.end, { detail: '結果' }])
 })
 
-test('turn limit, dates and what is only about one subagent', () => {
+test('turn limit and dates', () => {
   i = 0
   const steps = []
   for (let n = 0; n < 25; n++) steps.push(step('you', { text: `第 ${n} 次` }))
@@ -61,10 +98,8 @@ test('turn limit, dates and what is only about one subagent', () => {
   assert.equal(limited.more, true)
   assert.equal(chatItems({ steps, turns: 40, now: T }).more, false)
   assert.equal(chat([{ i: 0, k: 'you', t: T - 864e5, text: 'a' }])[0].type, 'date')
-  const mixed = [step('you', { text: '一般' }), step('you', { text: relayText('甲', 'a1', '只看這裡') }), tool('Agent', { description: '甲' }),
-    tool('SendMessage', { to: 'a1' }), step('peer', { name: '乙', text: '別的' }), step('reply', { text: '主 agent 的話' })]
-  const only = chat(mixed, { filter: { id: 'a1', name: '甲' }, agents: [{ id: 'a1', name: '甲' }] })
-  assert.deepEqual(only.map(x => x.text ?? x.who), ['只看這裡', '主 agent → 甲', '主 agent → 甲'])
+  // each list has its own dates
+  assert.equal(talk([{ i: 0, k: 'peer', t: T - 864e5, name: '甲', text: 'a' }])[0].type, 'date')
 })
 
 test('a message sent from here shows once: by uuid, else by its words', () => {
@@ -85,12 +120,15 @@ test('arriving words take the reply place and are dropped once written', () => {
   i = 0
   const you = step('you', { text: '問' })
   const live = { id: 1, t: you.t + 500, text: '回答到一', done: false }
-  assert.equal(chat([you], { lives: [live] }).at(-1).key, `r${you.i}`)
+  const keys = new Map(), arriving = chat([you], { lives: [live], keys }).at(-1)
   const reply = { i: 5, k: 'reply', t: live.t + 1000, text: '回答到一半之後' }
   assert.equal(liveWritten([you, reply], { ...live, done: true, text: reply.text }), true)
-  const after = chat([you, reply], { lives: [{ ...live, done: true, text: reply.text }] })
+  const after = chat([you, reply], { lives: [{ ...live, done: true, text: reply.text }], keys })
   assert.equal(after.length, 2)
-  assert.equal(after.at(-1).key, `r${you.i}`) // same place, same node
+  assert.equal(after.at(-1).key, arriving.key) // same place, same node
+  assert.equal(chat([you, reply], { keys }).at(-1).key, arriving.key) // and it stays so once the piece is forgotten
+  // written before it said it was done: not shown twice
+  assert.equal(chat([you, reply], { lives: [live] }).length, 2)
   // a queued message stays below what is arriving
   const queued = chat([you], { lives: [live], outbox: [{ uuid: 'q', text: '下一件', at: T + 9000, state: 'queued' }] })
   assert.deepEqual(shape(queued), ['me:問', 'reply:回答到一', 'me:下一件'])
@@ -163,18 +201,10 @@ test('the words sent for a subagent show without the wrapping', () => {
   assert.equal(yourWords('普通的話'), '普通的話')
 })
 
-test('a name two subagents share keeps a message in both their lists; an id picks one', () => {
-  i = 0
-  const agents = [{ id: 'a1', name: '甲' }, { id: 'a2', name: '甲' }]
-  const byName = [tool('SendMessage', { to: '甲' })], byId = [tool('SendMessage', { to: 'a2' })]
-  for (const filter of agents) assert.equal(chat(byName, { agents, filter }).length, 1)
-  assert.deepEqual(agents.map(filter => chat(byId, { agents, filter }).length), [0, 1])
-})
-
 test('what was said before a message to a subagent stays before it', () => {
   i = 0
   const steps = [step('you', { text: '問' }), step('reply', { text: '先說' }), tool('SendMessage', { to: 'a1' })]
-  assert.deepEqual(shape(chat(steps)), ['me:問', 'reply:先說', '主 agent → a1'])
+  assert.deepEqual(shape(chat(steps)), ['me:問', 'reply:先說', 'proc:SendMessage'])
 })
 
 test('arriving words keep their place until the file has them', () => {
@@ -186,8 +216,8 @@ test('arriving words keep their place until the file has them', () => {
   assert.deepEqual(shape(chat([you], { outbox: [{ ...second, state: 'opening' }], lives: [first] })), ['me:一', 'reply:回答一', 'me:二'])
   assert.deepEqual(shape(chat([you], { outbox: [second], lives: [first] })), ['me:一', 'reply:回答一', 'me:二'])
   assert.deepEqual(shape(chat([you], { outbox: [second], lives: [first, next] })), ['me:一', 'reply:回答一', 'me:二', 'reply:回答二'])
-  // the same turn: the newest words take the place of the ones before
-  assert.deepEqual(shape(chat([you], { lives: [first, { ...next, since }] })), ['me:一', 'reply:回答二'])
+  // the same turn: each reply is shown
+  assert.deepEqual(shape(chat([you], { lives: [first, { ...next, since }] })), ['me:一', 'reply:回答一', 'reply:回答二'])
   // cut off by an interrupt: stays where it happened
   const cut = { ...first, later: [], done: false, stopped: true, text: '回答到一' }
   const stop = { ...step('stop'), t: first.t + 100 }, after = { ...step('you', { text: '之後' }), t: first.t + 500 }
@@ -210,12 +240,4 @@ test('the same words as the turn before are not this turn written', () => {
   const live = { id: 2, t: T + 900, since: T + 500, text: '同樣的話', done: true }
   assert.equal(liveWritten([before], live), false)
   assert.equal(liveWritten([before, { ...before, i: 1, t: T + 950 }], live), true)
-})
-
-test('a message known only by name is listed for every subagent of that name', () => {
-  const agents = [{ id: 'a1', name: '研究' }, { id: 'a2', name: '研究' }]
-  for (const a of ['研究', undefined]) {
-    const steps = [{ i: 0, k: 'peer', t: T, name: '研究', ...(a && { a }), text: 'hi' }]
-    for (const filter of agents) assert.equal(chat(steps, { agents, filter }).length, 1)
-  }
 })

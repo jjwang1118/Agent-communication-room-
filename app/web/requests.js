@@ -1,5 +1,5 @@
 // Cards for what waits for you: allow an action, or answer a question. Nothing is allowed without a press.
-import { el, button, setText } from './dom.js'
+import { el, button, setText, reconcile } from './dom.js'
 import { reveal } from './card-checks.js'
 
 const GUARD = 500 // ms: nothing on a card counts this soon after it appeared or anything about the cards changed
@@ -202,5 +202,31 @@ export function createCard(card, reply) {
     press(send, () => { if (complete() && !unread()) submit({ allow: true, answers: answers() }) })
     check()
     node.append(send, hint)
+  }
+}
+
+// What waits for you, in one place above the message box, in the order it was asked.
+export function createDock() {
+  const root = el('div', 'dock'), count = el('p', 'dock-count'), list = el('div', 'dock-list')
+  root.setAttribute('role', 'region')
+  root.setAttribute('aria-label', '等你處理的事')
+  root.append(count, list)
+  root.hidden = true
+  root.addEventListener('scroll', () => settle(), { passive: true })
+  return {
+    root,
+    // `elsewhere`: another window holds the session and waits for you there
+    paint(cards, elsewhere, reply) {
+      const items = cards.map(card => ({ key: `c${card.id}`, card }))
+      if (elsewhere) items.push({ key: 'elsewhere' })
+      reconcile(list, items, ({ card }) => card ? createCard(card, reply) : el('div', 'ask-card elsewhere-card', '它在另一個視窗等你回應，請到那邊處理'), () => {})
+      count.hidden = cards.length < 2
+      setText(count, `有 ${cards.length} 件事等你處理`)
+      root.hidden = !items.length
+    },
+    clear() {
+      list.replaceChildren()
+      root.hidden = true
+    },
   }
 }

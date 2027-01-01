@@ -129,7 +129,8 @@ test('the data folder is left untouched and the program has no write call for it
   for (const name of fs.readdirSync(server)) {
     const source = fs.readFileSync(path.join(server, name), 'utf8')
     if (name === 'settings.mjs' || name === 'launch.mjs') continue // write to the app's own folder only
-    if (name === 'restore.mjs') continue // the one file that writes to yours; restore.test.mjs watches it
+    if (name === 'restore.mjs') continue // writes to your files; restore.test.mjs watches it
+    if (name === 'tasks.mjs') continue // writes only inside a project's agent-console folder; tasks.test.mjs watches it
     if (name === 'index.mjs') { assert.deepEqual(source.match(/fs\.\w*(write|unlink|rm|rename|mkdir|append)\w*/gi), ['fs.unlink', 'fs.unlinkSync'].slice(1)); continue }
     assert.doesNotMatch(source, /writeFile|appendFile|unlink|\brm(Sync)?\(|\brename(Sync)?\(|mkdir|truncate|createWriteStream|open\([^)]*'[wa]/, name)
   }

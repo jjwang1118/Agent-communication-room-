@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { createSettings } from '../server/settings.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,6 +50,20 @@ test('last top level cwd, branch and time; nested keys ignored', async () => {
   assert.equal(s.branch, 'feat/x')
   assert.equal(s.time, Date.parse(at(2)))
   assert.equal(s.status, 'ended')
+})
+
+test('a session stays with the folder it was started in', async () => {
+  const c = fresh(), home = 'C:\\demo\\my-app', dir = 'C--demo-my-app'
+  const file = writeTranscript(c, dir, uuid(1), [row(home, 1), row(`${home}\\docs\\specs`, 2)])
+  writeTranscript(c, dir, uuid(2), [row(home, 1), row('D:\\elsewhere', 2)])
+  writeTranscript(c, dir, uuid(3), [row(`${home}\\src`, 1)]) // never seen at the top itself
+  writeTranscript(c, 'C--demo-my-app-docs', uuid(4), [row(`${home}\\docs`, 1), row(home, 2)])
+  const store = open(c)
+  const s = await load(store)
+  for (const n of [1, 2, 3]) assert.equal(byId(s, n).folder, home)
+  assert.equal(byId(s, 4).folder, `${home}\\docs`) // started one level down: a project of its own
+  fs.appendFileSync(file, line(row('D:\\elsewhere', 3)))
+  assert.equal(byId(await load(store), 1).folder, home)
 })
 
 test('unfinished last line waits; growth is read incrementally; shrink rescans', async () => {
@@ -234,4 +249,12 @@ test('folder dialog: command, parsing, script and UTF-8 output (dialog never ope
   execFileSync('powershell.exe', dialogArgs(`$null = [scriptblock]::Create(@'\n${DIALOG_SCRIPT}\n'@)`))
   const stub = DIALOG_SCRIPT.replace(/\$owner = [\s\S]*/, "[Console]::Out.Write('PICKED:C:\\測試 資料夾')")
   assert.equal(await pickFolder(stub), 'C:\\測試 資料夾')
+})
+
+test('the right column is remembered: its tab, and whether it is folded away', () => {
+  const dir = tempDir()
+  assert.deepEqual([createSettings(dir).value.rightTab, createSettings(dir).value.rightShut], ['talk', false])
+  createSettings(dir).update({ rightTab: 'plan', rightShut: true })
+  createSettings(dir).update({ rightTab: '../x', rightShut: 'no' })
+  assert.deepEqual([createSettings(dir).value.rightTab, createSettings(dir).value.rightShut], ['plan', true])
 })

@@ -34,7 +34,7 @@ export function createFlights(host) {
     const node = key && (column.querySelector(`.card${key} .card-ball`) ?? (chooser.hidden ? null : chooser.querySelector(`.pill${key}`)))
     return spot(node ?? column.querySelector('.cards'))
   }
-  const place = (who, flight) => who === 'you' ? spot($('comm').querySelector('.composer'))
+  const place = (who, flight) => who === 'you' ? spot($('talk').querySelector('.composer'))
     : who === 'main' ? spot($('L').querySelector('.ball')) : subSpot(flight.agent.id)
 
   // false: it is not to fly after all

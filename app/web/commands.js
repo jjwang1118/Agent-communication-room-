@@ -35,7 +35,14 @@ export function createCommandMenu({ box, pick }) {
     models = false
     expanded = false
   }
-  const opened = () => { panel.hidden = false; box.classList.add('has-popup') }
+  // it opens upward: never past the top of the page's own area, where it would be cut off
+  const opened = () => {
+    panel.hidden = false
+    box.classList.add('has-popup')
+    panel.style.maxHeight = ''
+    const room = box.getBoundingClientRect().top - (box.closest('#view')?.getBoundingClientRect().top ?? 0) - 10
+    if (panel.offsetHeight > room) panel.style.maxHeight = `${Math.max(60, room)}px`
+  }
 
   return {
     close,

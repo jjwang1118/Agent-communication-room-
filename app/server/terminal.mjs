@@ -28,7 +28,7 @@ const sized = body => size(body.cols, 2, 1000) && size(body.rows, 1, 500)
 
 export function createTerminals({ clients, projectFolder, defaultKind, identity = null, modules = MODULES }) {
   let terms = [], shells = null
-  const owners = new Map() // terminal id -> the window that typed last; its width counts
+  const owners = new Map() // terminal id -> the window that typed last; its width counts, also after it was reloaded
   const crashed = new Set() // projects whose terminals went with their host
   const starting = new Set() // projects a terminal is being made for by itself
 
@@ -40,11 +40,16 @@ export function createTerminals({ clients, projectFolder, defaultKind, identity 
     identity,
     onEvent(message) {
       if (message.ev === 'hello' || message.ev === 'list') return listed(message.terms)
+      if (message.ev === 'size') {
+        const t = find(message.id)
+        if (t) Object.assign(t, { cols: message.cols, rows: message.rows })
+      }
       for (const res of clients) {
         const view = res.term
-        if (!view?.synced.has(message.id)) continue
+        // one that is behind gets everything anew later; being told of a later step it would seem to have what it missed
+        if (!view?.synced.has(message.id) || view.behind) continue
         if (message.ev !== 'data') send(res, { type: message.ev, ...message, ev: undefined })
-        else if (!view.behind) {
+        else {
           send(res, { type: 'data', id: message.id, seq: message.seq, data: message.data, reply: responder(message.id) === res })
           view.unacked += message.data.length
           if (view.unacked > BEHIND) view.behind = true
@@ -66,7 +71,7 @@ export function createTerminals({ clients, projectFolder, defaultKind, identity 
   // exactly one window answers what a program asks the terminal
   function responder(id) {
     const list = watching(find(id)?.project)
-    return list.find(res => res.conn === owners.get(id)) ?? list[0]
+    return list.find(res => res.term.window === owners.get(id)) ?? list[0]
   }
 
   async function problem(key) {
@@ -107,11 +112,11 @@ export function createTerminals({ clients, projectFolder, defaultKind, identity 
     for (const res of clients) if (res.term) sendList(res).catch(() => {})
   }
 
-  async function watch(res, { project, have }) {
+  async function watch(res, { project, have, window }) {
     if (typeof project !== 'string' || project.length > 1000) return { status: 400 }
     if (!project) { res.term = null; return { status: 204 } }
     if (projectFolder(project) === null) { res.term = null; return { status: 404 } }
-    res.term = { project, synced: new Set(), asked: new Set(), have: have && typeof have === 'object' ? have : {}, unacked: 0, behind: false }
+    res.term = { project, window: typeof window === 'string' && /^[\w-]{8,40}$/.test(window) ? window : res.conn, synced: new Set(), asked: new Set(), have: have && typeof have === 'object' ? have : {}, unacked: 0, behind: false }
     await ready
     if (res.term) await sendList(res)
     return { status: 204 }
@@ -151,7 +156,7 @@ export function createTerminals({ clients, projectFolder, defaultKind, identity 
     if (typeof body.data !== 'string' || body.data.length > INPUT_MAX || !Number.isFinite(body.at)) return { status: 400 }
     if (Date.now() - body.at > STALE_MS) return { status: 408 }
     if (sized(body)) {
-      owners.set(t.id, res.conn)
+      owners.set(t.id, res.term?.window ?? res.conn)
       link.tell({ op: 'resize', id: t.id, cols: body.cols, rows: body.rows })
     }
     const reply = await link.ask({ op: 'input', id: t.id, data: body.data, at: body.at, auto: body.auto === true })
@@ -177,7 +182,7 @@ export function createTerminals({ clients, projectFolder, defaultKind, identity 
     if (what === 'resize') {
       if (!sized(body)) return { status: 400 }
       const owner = owners.get(t.id)
-      if (owner && owner !== res.conn && watching(t.project).some(c => c.conn === owner)) return { status: 200, value: { cols: t.cols, rows: t.rows } }
+      if (owner && owner !== res.term?.window && watching(t.project).some(c => c.term.window === owner)) return { status: 204 }
       t.cols = body.cols
       t.rows = body.rows
       link.tell({ op: 'resize', id: t.id, cols: body.cols, rows: body.rows })

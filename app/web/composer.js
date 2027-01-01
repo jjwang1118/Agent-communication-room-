@@ -1,5 +1,6 @@
 // Where you talk to the agent: who it goes to, the message box, send and interrupt.
 import { el, button, setText, setAttr } from './dom.js'
+import { iconButton } from './icons.js'
 import { createMenu } from './menu.js'
 import { createCommandMenu } from './commands.js'
 import { isSendKey, parseCommand, knownCommand } from './command-list.js'
@@ -12,11 +13,11 @@ const store = {
   set: (id, text) => { try { text ? sessionStorage.setItem(`draft:${id}`, text) : sessionStorage.removeItem(`draft:${id}`) } catch {} },
 }
 
-// `host` gives the state: view(), agents(), large(); and does the work: deliver(), openModels(), setModel(), interrupt(), toCards(), pausable(on), setMode()
+// `host` gives the state: view(), agents(), large(); and does the work: deliver(), openModels(), setModel(), interrupt(), setMode()
 export function createComposer(host) {
-  const root = el('div', 'composer'), pending = button('pending-bar', ''), why = el('p', 'composer-why'), body = el('div', 'composer-body')
+  const root = el('div', 'composer'), why = el('p', 'composer-why'), body = el('div', 'composer-body')
   const to = button('to-button', ''), box = el('textarea', 'message'), relay = el('p', 'relay', '會請主 agent 轉達')
-  const said = el('p', 'composer-error'), row = el('div', 'composer-row'), stop = button('interrupt', '中斷'), send = button('send', '送出')
+  const said = el('p', 'composer-error'), row = el('div', 'composer-row'), buttons = el('div', 'composer-buttons'), stop = iconButton('interrupt', 'interrupt', '中斷'), send = iconButton('send', 'send', '送出（Enter）')
   // what Claude does not know about yet: files you restored
   const tell = el('div', 'tell'), telling = el('p'), skip = button('tell-skip', '✕')
   const confirm = el('div', 'confirm'), sure = button('interrupt', '中斷'), cancel = button('', '取消'), question = el('p')
@@ -31,8 +32,7 @@ export function createComposer(host) {
   let picks = 0
   let id = null, composing = false
 
-  pending.onclick = () => host.toCards()
-  pending.hidden = confirm.hidden = relay.hidden = said.hidden = true
+  confirm.hidden = relay.hidden = said.hidden = true
   said.setAttribute('role', 'alert')
   box.rows = 1
   box.maxLength = LIMIT
@@ -44,25 +44,26 @@ export function createComposer(host) {
   targets.setAttribute('role', 'menu')
   targets.setAttribute('aria-label', '傳給誰')
   document.body.append(shade, targets)
-  const menu = createMenu({ panel: targets, shade })
+  const menu = createMenu({ panel: targets, shade, above: true })
   modeButton.setAttribute('aria-haspopup', 'menu')
   modeButton.setAttribute('aria-expanded', false)
   modeShade.hidden = modeList.hidden = true
   modeList.setAttribute('role', 'menu')
   modeList.setAttribute('aria-label', '模式')
   document.body.append(modeShade, modeList)
-  const modeMenu = createMenu({ panel: modeList, shade: modeShade })
+  const modeMenu = createMenu({ panel: modeList, shade: modeShade, above: true })
   top.append(to, modeButton)
   confirm.append(question, cancel, sure)
-  row.append(stop, send)
+  buttons.append(stop, send)
+  row.append(box, buttons)
   tell.hidden = true
   skip.setAttribute('aria-label', '不要告訴 Claude')
   skip.onclick = () => { host.skipRestored(); update(); box.focus() }
   tell.append(telling, skip)
-  body.append(confirm, top, tell, box, relay, said, row)
+  body.append(confirm, top, tell, row, relay, said)
   // outside the body: it also has to be read where nothing can be sent
   const elsewhere = el('p', 'tell-elsewhere')
-  root.append(pending, why, elsewhere, body)
+  root.append(why, elsewhere, body)
   const commands = createCommandMenu({ box: body, pick })
 
   const running = () => host.agents().filter(isRunning)
@@ -230,13 +231,9 @@ export function createComposer(host) {
   async function interrupt() {
     confirm.hidden = true
     stop.disabled = true
-    pausable()
     error(await host.interrupt())
     stop.disabled = false
-    pausable()
   }
-  // the main agent column has the same button: on and off together
-  const pausable = () => host.pausable(!body.hidden && !stop.hidden && !stop.disabled)
 
   function update() {
     const view = host.view()
@@ -257,7 +254,6 @@ export function createComposer(host) {
     setText(elsewhere, view?.elsewhere ? `這個 session 開在別的視窗，記得在那邊告訴 Claude 你復原了 ${names}` : `記得告訴 Claude 你復原了 ${names}`)
     stop.hidden = !(view?.held && (view.phase === 'busy' || view.phase === 'waiting'))
     if (stop.hidden) confirm.hidden = true
-    pausable()
     if (!box.style.height) grow()
     send.disabled = !box.value.trim()
     if (commands.open && !commands.models) commands.update(box.value, view?.commands ?? [])
@@ -266,11 +262,6 @@ export function createComposer(host) {
   return {
     root, update,
     forgetModes: () => { picked.clear(); refused.clear() },
-    askInterrupt() {
-      if (body.hidden || stop.hidden || stop.disabled) return
-      stop.onclick()
-      body.scrollIntoView({ block: 'nearest' })
-    },
     show(next) {
       if (next === id) return update()
       id = next
@@ -282,10 +273,6 @@ export function createComposer(host) {
       box.value = id ? store.get(id) : ''
       update()
       grow()
-    },
-    pendingCards(count) {
-      pending.hidden = !count
-      setText(pending, `有 ${count} 件事等你處理`)
     },
   }
 }

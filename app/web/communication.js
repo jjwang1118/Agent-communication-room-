@@ -1,28 +1,32 @@
-// Communication column: the chat with the selected session, what waits for you, and the message box.
-import { $, el, button, setText, setAttr, reconcile } from './dom.js'
+// The selected session: your conversation with it, in the main agent column; what goes between it and its
+// subagents, in the right column; and the input area below the two agent columns.
+import { $, el, button, setText, reconcile } from './dom.js'
 import { chatItems, liveWritten } from './chat.js'
 import { render as renderMarkdown } from './markdown.js'
-import { agentState, span } from './plain-tool.js'
+import { stepRow, span, isLive } from './plain-tool.js'
+import { createActionRows, newRow, fillRow } from './action-rows.js'
 import { createComposer } from './composer.js'
-import { createCard, forget, settle } from './requests.js'
+import { createDock, forget, settle } from './requests.js'
 import * as mainAgent from './main-agent.js'
 import * as subagent from './subagent.js'
-import { order, statusOf, isRunning } from './subagent-pick.js'
+import * as rightPanel from './right-panel.js'
+import { createPane } from './scroll-pane.js'
+import { createTalk } from './talk.js'
 import { createFlights } from './flights.js'
-import { newFlightMemory, flightsFor, forgetSteps } from './flight-rules.js'
+import { newFlightMemory, flightsFor, flightItems, forgetSteps } from './flight-rules.js'
+import { addWriter } from './orbs.js'
 import { told } from './told.js'
 import { parseCommand } from './command-list.js'
 
-const TURNS = 20, TALL = 320, SHORT = 96
-const LOADS = 4, NEAR = 400 // contents fetched at once, and how close to the view a bubble must be
-const LINES = 3 // subagent status lines
-let app, conn = '', list, scroll, earlier, note, typing, pill, composer, allButton, oneButton
+const TURNS = 20, TALL = 320, SHORT = 96, SECTION = 260
+let app, conn = '', input, chatPane, talkPane, composer, dock
 let here = null // the session on screen: replaced as a whole when the selection changes
-let filtered = false, frame = 0, forceBottom = false, stuck = true
-let watcher, loading = 0, arrived = false, width = 0
+let frame = 0, forceBottom = false
+let tickers = [] // times that are still running
 let flights
-const near = new Set() // bubbles close to the view whose content is still to be fetched
-const limits = new Map(), opened = new Map() // per session: how far back, and what you unfolded
+// per session: how far back, what you unfolded, the key a reply had while its words were arriving,
+// where you were between the agents and what was fetched for it
+const limits = new Map(), opened = new Map(), folds = new Map(), aliases = new Map(), places = new Map(), fetched = new Map()
 
 // Messages that did not go through stay until a retry does or you say to drop them: across switching and
 // reloading, so they are kept with the window like the half-typed draft.
@@ -48,9 +52,16 @@ const unsent = {
 }
 const retrying = new Set()
 
-const openOf = id => { let set = opened.get(id); if (!set) opened.set(id, set = new Set()); return set }
-const newSession = id => ({ id, steps: new Map(), epoch: null, first: 0, info: null, loading: false, loadFailed: false,
-  view: null, lives: new Map(), local: [], unsent: unsent.read(id), full: new Map(), details: new Map(), asked: new Set(), error: false,
+const remembered = (map, id, make) => { let got = map.get(id); if (!got) map.set(id, got = make()); return got }
+const openOf = id => remembered(opened, id, () => new Set())
+// actions: details shown, long sections shown whole, steps of unfolded blocks, details inside a block folded again
+const foldOf = id => remembered(folds, id, () => ({ details: new Set(), full: new Set(), runs: new Set(), tucked: new Set() }))
+const newSession = (id, cache = remembered(fetched, id, () => ({ epoch: null, full: new Map(), details: new Map() }))) => ({
+  id, steps: new Map(), epoch: null, first: 0, loading: false, loadFailed: false,
+  view: null, lives: new Map(), local: [], unsent: unsent.read(id), cache, full: cache.full, details: cache.details, asked: new Set(), error: false,
+  // what the action lines need
+  actions: { base: `/api/session/${id}`, epoch: null, fold: foldOf(id), details: new Map() },
+  keys: remembered(aliases, id, () => new Map()),
   // what has flown, and which connection still has to catch up
   flight: newFlightMemory(), lost: { steps: false, view: false } })
 
@@ -98,7 +109,7 @@ export function live({ id, live }) {
   soon()
 }
 
-// the main agent column's steps: the chat is made from the same ones
+// the main agent column's steps: the conversation is made from them
 function feed(id, message) {
   if (!here || id !== here.id) return
   if (message.lost) {
@@ -108,19 +119,26 @@ function feed(id, message) {
   }
   here.lost.steps = false
   if (message.reset) here.flight.primed = false // history, however new it looks
-  if (message.reset && message.epoch !== here.epoch) forgetSteps(here.flight)
+  if (message.reset && message.epoch !== here.epoch) {
+    forgetSteps(here.flight)
+    if (here.epoch !== null) here.keys.clear() // step numbers mean other steps now
+  }
   here.error = !!message.error
   if (message.error) return soon()
   const gap = message.reset && message.epoch === here.epoch && message.steps.length
     && message.steps[0].i > Math.max(-1, ...here.steps.keys()) + 1
   if ((message.reset && message.epoch !== here.epoch) || gap) {
     here.steps.clear()
-    here.full.clear()
-    here.details.clear()
+    here.actions.details.clear()
+    // step numbers of the same reading still mean the same steps
+    if (here.cache.epoch !== message.epoch) {
+      here.full.clear()
+      here.details.clear()
+    }
   }
-  here.epoch = message.epoch
+  here.cache.epoch = message.epoch
+  here.epoch = here.actions.epoch = message.epoch
   here.first = message.first
-  here.info = message.now
   const oldest = here.steps.size ? here.steps.keys().next().value : 0
   for (const step of message.steps) if (step.i >= oldest) here.steps.set(step.i, step)
   soon()
@@ -173,45 +191,38 @@ function deliver(text, agent, retry) {
 
 /* ---------- drawing ---------- */
 
+let actions
+function loadOlder() {
+  here.flight.primed = false
+  limits.set(here.id, limit() + TURNS)
+  if (yourCount() < limit()) loadEarlier()
+  soon()
+}
+
 export function mount(context) {
   app = context
-  const root = $('comm'), head = el('div', 'head comm-head'), tabs = el('div', 'filter')
-  allButton = button('', '全部')
-  oneButton = button('', '只看這個 subagent')
-  allButton.onclick = () => setFilter(false)
-  oneButton.onclick = () => setFilter(true)
-  tabs.append(allButton, oneButton)
-  head.append(el('h2', '', '溝通'), tabs)
-  const wrap = el('div', 'chat-wrap')
-  scroll = el('div', 'chat')
-  scroll.tabIndex = 0
-  scroll.setAttribute('aria-label', '和 agent 的對話')
-  earlier = button('chat-earlier', '載入更早的對話')
-  earlier.onclick = () => {
-    stuck = false
-    here.flight.primed = false
-    limits.set(here.id, limit() + TURNS)
-    if (yourCount() < limit()) loadEarlier()
-    soon()
-  }
-  note = el('p', 'chat-note')
-  list = el('div', 'chat-list')
-  typing = el('div', 'chat-typing')
-  watcher = new IntersectionObserver(entries => {
-    for (const { target, isIntersecting } of entries) near[isIntersecting ? 'add' : 'delete'](target)
-    pump()
-  }, { root: scroll, rootMargin: `${NEAR}px 0px` })
-  scroll.append(earlier, note, list, typing)
-  pill = button('new chat-new', '↓ 新訊息')
-  pill.hidden = true
-  pill.onclick = () => { toBottom(); scroll.focus({ preventScroll: true }) }
-  scroll.addEventListener('scroll', () => {
-    stuck = atBottom()
-    if (stuck) pill.hidden = true
-    pendingBar()
-    settle()
-  }, { passive: true })
-  wrap.append(scroll, pill)
+  chatPane = createPane({ label: '和 agent 的對話', onEarlier: loadOlder, onWidth: list => {
+    for (const node of list.querySelectorAll('.msg')) measure(node)
+    measureSections([...list.querySelectorAll('.sec')])
+  } })
+  $('L').append(chatPane.wrap)
+  talkPane = createTalk({
+    here: () => here,
+    soon,
+    isOpen: key => openOf(here.id).has(key),
+    folding,
+    measure: (list, fresh) => { for (const node of list.querySelectorAll(fresh ? '.msg:not([data-measured])' : '.msg')) measure(node) },
+    onEarlier: loadOlder,
+  })
+  rightPanel.pane('talk').append(talkPane.pane.wrap)
+
+  actions = createActionRows({
+    alive: mine => here?.actions === mine,
+    resize: (mine, node, change) => chatPane.holdAt(node, change),
+    arrive: (mine, change) => chatPane.arrive(change),
+    find: i => chatPane.list.querySelector(`.act[data-key="s${i}"]`),
+    measure: measureSections,
+  })
   composer = createComposer({
     view: () => here?.view,
     agents: () => subagent.current().list,
@@ -223,15 +234,15 @@ export function mount(context) {
     setModel: async model => (await act(here.id, 'model', { model })).error ?? '',
     interrupt: async () => (await act(here.id, 'interrupt', {})).error ?? '',
     setMode: (session, mode) => act(session, 'mode', { mode }),
-    toCards: () => list.querySelector('.ask-card')?.scrollIntoView({ block: 'nearest' }),
-    pausable: on => mainAgent.setPause(on, () => composer.askInterrupt()),
   })
-  root.append(head, wrap, composer.root)
-  // the title row is as tall as the one next to it, which depends on a size this column cannot ask about
-  requestAnimationFrame(() => {
-    const beside = $('L').querySelector('.head')
-    if (beside) new ResizeObserver(() => root.style.setProperty('--head', `${beside.offsetHeight}px`)).observe(beside)
-  })
+  dock = createDock()
+  composer.root.prepend(dock.root)
+  input = $('talk')
+  input.append(composer.root)
+  // a button that moved must not take a press aimed at what was there before
+  new ResizeObserver(() => settle()).observe(composer.root)
+  $('view').addEventListener('scroll', () => settle(), { passive: true })
+
   mainAgent.onSteps(feed)
   flights = createFlights({ agents: () => subagent.current().list, large: () => subagent.current().large, changed: soon })
   // what came while the window was in the background does not fly afterwards
@@ -241,130 +252,99 @@ export function mount(context) {
     soon()
   })
   told.onChange(soon)
-  subagent.onChange(() => { if (!subagent.current().large) filtered = false; soon() })
-  new ResizeObserver(() => {
-    // a new width wraps differently: what is too long is judged again
-    if (scroll.clientWidth !== width) {
-      width = scroll.clientWidth
-      for (const node of list.querySelectorAll('.msg')) measure(node)
-    }
-    if (stuck) toBottom()
-    pendingBar()
-    settle()
-  }).observe(scroll)
-  setInterval(() => { if (here) { paintTyping(); if (stuck) toBottom() } }, 1000)
-}
-
-function setFilter(one) {
-  if (filtered === one) return
-  filtered = one
-  stuck = true
-  soon()
+  subagent.onChange(soon)
+  addWriter(() => { for (const write of tickers) write() })
 }
 
 export function render() {
   const id = app.selected()?.id ?? null
   if (id !== (here?.id ?? null)) {
+    if (here) places.set(here.id, talkPane.pane.place())
     here = id && newSession(id)
-    filtered = false
-    stuck = true
     flights.clear()
-    list.replaceChildren()
-    watcher.disconnect()
-    near.clear()
-    pill.hidden = true
+    chatPane.reset()
+    talkPane.reset(places.get(id))
+    dock.clear()
+    tickers = []
     watch()
   }
+  input.hidden = !id
   composer.show(id)
   soon()
 }
 
-const atBottom = () => scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 14
-function toBottom() {
-  stuck = true
-  scroll.scrollTop = 1e9
-  pill.hidden = true
-}
-function pendingBar() {
-  const cards = [...list.querySelectorAll('.ask-card')]
-  const bottom = scroll.getBoundingClientRect().bottom
-  // shown while a card is below what you are looking at
-  composer.pendingCards(cards.some(c => c.getBoundingClientRect().top > bottom - 40) ? cards.length : 0)
-}
 function soon() {
   frame ||= requestAnimationFrame(() => { frame = 0; paint() })
 }
 
 const clock = t => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
 
-function large() {
-  const { list: agents, large: open } = subagent.current()
-  return open ? agents.find(a => a.id === open) : null
-}
-
-function paintFilter() {
-  const one = large()
-  if (!one) filtered = false
-  setAttr(allButton, 'aria-pressed', !filtered)
-  setAttr(oneButton, 'aria-pressed', filtered)
-  allButton.disabled = false
-  oneButton.disabled = !one
-  return filtered ? one : null
-}
-
 function paint() {
-  const filter = paintFilter()
   composer.update()
   if (!here) {
-    list.replaceChildren()
-    earlier.hidden = true
-    setText(note, app.data?.ready ? '還沒有對話' : '讀取中…')
-    note.hidden = false
-    typing.replaceChildren()
-    composer.pendingCards(0)
+    chatPane.list.replaceChildren()
+    talkPane.pane.list.replaceChildren()
+    tickers = []
+    for (const pane of [chatPane, talkPane.pane]) {
+      pane.earlier.hidden = true
+      setText(pane.note, app.data?.ready ? '還沒有對話' : '讀取中…')
+      pane.note.hidden = false
+    }
+    dock.clear()
     return
   }
   const view = here.view
   // twenty of your messages to begin with: fetch further back until they are here
   if (hasOlder() && yourCount() < limit() && !here.loadFailed) loadEarlier()
-  const outbox = [...(view?.outbox ?? []).filter(o => o.state !== 'failed'), ...here.local,
-    ...here.unsent.failed.filter(o => !retrying.has(o.uuid))]
+  // one line for one message: the answer to a send and the news of its state come in either order, and a failure says more
+  const outbox = [...new Map([...(view?.outbox ?? []).filter(o => o.state !== 'failed'), ...here.local,
+    ...here.unsent.failed.filter(o => !retrying.has(o.uuid))].map(o => [o.uuid, o])).values()]
   const steps = [...here.steps.values()]
-  const said = { steps, outbox, notes: view?.notes ?? [], lives: [...here.lives.values()], agents: subagent.current().list, turns: limit() }
-  const { items, more } = chatItems({ ...said, filter })
-  // lights fly for everything, also while the list shows one subagent only
-  fly(filter ? chatItems(said).items : items, steps)
+  const fold = here.actions.fold
+  pinSelected(fold)
+  const { items, talk, more } = chatItems({ steps, outbox, notes: view?.notes ?? [], lives: [...here.lives.values()], agents: subagent.current().list,
+    turns: limit(), live: isLive(app.selected()?.status), keys: here.keys,
+    // an action you have open never gets folded away under you: its block opens, and stays open
+    isRunOpen: run => {
+      if (run.some(step => fold.details.has(step.i) && !fold.tucked.has(step.i))) for (const step of run) fold.runs.add(step.i)
+      return run.some(step => fold.runs.has(step.i))
+    } })
+  // lights fly for everything, whichever tab is shown
+  fly(flightItems({ items, talk }), steps)
   for (const [key, piece] of here.lives) if (liveWritten(steps, piece)) here.lives.delete(key)
-  const cards = view?.cards ?? [] // never filtered away: they wait for you
-  for (const card of cards) items.push({ type: 'card', key: `c${card.id}`, card })
-  if (view?.waitingElsewhere) items.push({ type: 'elsewhere', key: 'elsewhere' })
 
-  const follow = stuck || forceBottom
-  // reading further up: what you are looking at stays where it is, whatever is added above it
-  const edge = scroll.getBoundingClientRect().top
-  const anchors = follow ? [] : [...list.children].map(n => [n, n.getBoundingClientRect()])
-    .filter(([, r]) => r.bottom > edge + 1).map(([n, r]) => [n, r.top])
-  // fetched words make a bubble grow downward: hold the first one that starts in view, not the one cut off above
-  if (arrived) anchors.sort(([, a], [, b]) => (a < edge) - (b < edge))
-  arrived = false
-  reconcile(list, items, create, update)
-  markFlying()
-  for (const node of list.querySelectorAll('.msg:not([data-measured])')) measure(node)
-  earlier.hidden = !(more || hasOlder()) || !!filter
-  setText(note, here.error ? '讀不到這個 session 的紀錄' : items.length || filter ? ''
-    : !here.epoch ? '讀取中…' : view?.can ? '還沒有對話，在下面輸入第一句話' : '還沒有對話')
-  note.hidden = !note.textContent
-  paintTyping()
-  const anchor = anchors.find(([n]) => n.isConnected)
-  if (anchor) scroll.scrollTop += anchor[0].getBoundingClientRect().top - anchor[1]
-  // only something newer than all you have had is a new message; older ones being loaded are not
-  const latest = items.reduce((most, i) => Math.max(most, i.card?.t ?? i.t ?? 0), 0)
-  if (follow) toBottom()
-  else if (here.latest && latest > here.latest) pill.hidden = false
-  here.latest = Math.max(here.latest ?? 0, latest)
+  const at = chatPane.begin(forceBottom)
   forceBottom = false
-  pendingBar()
+  tickers = []
+  const fresh = [] // detail sections to measure once they are on the page
+  reconcile(chatPane.list, items, () => el('div', 'item'), (node, item) => update(node, item, fresh))
+  for (const node of chatPane.list.querySelectorAll('.msg:not([data-measured])')) measure(node)
+  measureSections(fresh)
+  // what stands around a list: the button for older messages, and what an empty one says
+  const trouble = here.error ? '讀不到這個 session 的紀錄' : '', waiting = !here.epoch ? '讀取中…' : ''
+  const dress = (pane, listed, none) => {
+    pane.earlier.hidden = !(more || hasOlder())
+    setText(pane.note, trouble || (listed.length ? '' : waiting || none))
+    pane.note.hidden = !pane.note.textContent
+  }
+  dress(chatPane, items, view?.can ? '還沒有對話，在下面輸入第一句話' : '還沒有對話')
+  talkPane.paint(talk, () => dress(talkPane.pane, talk, '這個對話還沒有用到 subagent'))
+  markFlying()
+  // the cards wait above the message box, not in the list
+  const session = here.id
+  dock.paint(view?.cards ?? [], !!view?.waitingElsewhere, async body => (await act(session, 'answer', body)).error ?? '')
+  // only something newer than all you have had is a new message; more of the process is not
+  chatPane.end(at, items.reduce((most, i) => i.type === 'me' || i.type === 'reply' ? Math.max(most, i.t) : most, 0))
   settle()
+}
+
+// lines with selected words must not be folded away under you
+function pinSelected(fold) {
+  const picked = getSelection()
+  if (picked.isCollapsed || !picked.getRangeAt(0).intersectsNode(chatPane.list)) return
+  for (const node of chatPane.list.querySelectorAll('.rows > [data-key]')) {
+    if (picked.getRangeAt(0).intersectsNode(node)) fold.runs.add(Number(node.dataset.key.slice(1)))
+  }
 }
 
 function fly(items, steps) {
@@ -375,73 +355,86 @@ function fly(items, steps) {
 
 // the bubble of a message on its way has a light border
 function markFlying() {
-  for (const node of list.children) node.classList.toggle('flying', flights.has(here.flight.ids.get(node.dataset.key)))
+  for (const node of [...chatPane.list.children, ...talkPane.pane.list.children]) node.classList.toggle('flying', flights.has(here.flight.ids.get(node.dataset.key)))
 }
 
-// what the main agent and each running subagent are doing, at the foot of the list
-function paintTyping() {
-  const status = app.selected()?.status, info = here.info
-  const lines = []
-  const since = t => t ? ` ${span((Date.now() - t) / 1000)}` : ''
-  if (status === 'busy' && info && !filtered) {
-    const state = agentState(status, info)
-    lines.push(['', `主 agent ${state.state === 'tool' ? `正在${state.label}` : state.label}${since(state.since)}`])
-  }
-  const agents = subagent.current(), one = filtered ? large() : null
-  const running = order(agents.list).filter(a => isRunning(a) && (!one || a.id === one.id))
-  for (const agent of running.slice(0, LINES)) {
-    const info = agents.info(agent.id)
-    // not on screen as a block: only that it uses a tool is known, not which one or since when
-    const state = agent.state === 'tool' && !info?.tool ? { label: '使用工具中' } : statusOf(agent, info)
-    lines.push(['sub', `${agent.name} ${state.label}${since(state.since)}`])
-  }
-  if (running.length > LINES) lines.push(['sub', `還有 ${running.length - LINES} 個 subagent 正在工作`])
-  while (typing.children.length > lines.length) typing.lastChild.remove()
-  lines.forEach(([kind, words], n) => {
-    const line = typing.children[n] ?? typing.appendChild(el('p'))
-    line.className = kind
-    setText(line, words)
-  })
-  typing.hidden = !lines.length
-}
-
-function create(item) {
-  if (item.type === 'card') {
-    const mine = here.id
-    const node = el('div', 'item waits')
-    node.append(createCard(item.card, async body => (await act(mine, 'answer', body)).error ?? ''))
-    return node
-  }
-  return el('div', 'item')
-}
-
-function update(node, item) {
-  if (item.type === 'card') return
+function update(node, item, fresh) {
+  if (item.type === 'proc') return fillProcess(node, item, fresh)
   const sig = signature(item)
   if (node.sig === sig) return
   node.sig = sig
-  node.className = `item ${item.type === 'elsewhere' ? 'waits' : item.type}${item.bad ? ' bad' : ''}`
+  node.className = `item ${item.type}${item.bad ? ' bad' : ''}${node.classList.contains('flying') ? ' flying' : ''}`
   if (item.type === 'date' || item.type === 'line') node.replaceChildren(el('p', '', item.text))
-  else if (item.type === 'elsewhere') node.replaceChildren(el('div', 'ask-card elsewhere-card', '它在另一個視窗等你回應，請到那邊處理'))
   else if (item.type === 'result') fillResult(node, item)
-  else if (item.type === 'entry') fillEntry(node, item)
   else fillMessage(node, item)
 }
 
 function signature(item) {
-  const open = openOf(here.id)
-  if (item.type === 'entry') {
-    const got = here.details.get(item.step.i)
-    return JSON.stringify([here.epoch, item.who, item.t, item.text, item.status, !!item.need, got && (got.failed ? 'failed' : 'got'), open.has(item.key), here.full.has(item.step.i)])
-  }
-  if (item.type === 'me') return JSON.stringify([item.text, item.to?.name, item.state, item.reason, open.has(item.key), here.full.has(item.step?.i)])
-  if (item.type === 'reply') return JSON.stringify([item.live?.text ?? item.step.text, !!item.live, open.has(item.key), here.full.has(item.step?.i)])
-  return JSON.stringify([item.text, item.bad, open.has(item.key)])
+  const whole = openOf(here.id).has(`${item.key}/full`)
+  if (item.type === 'me') return JSON.stringify([item.text, item.to?.name, item.state, item.reason, whole, here.full.has(item.step?.i)])
+  if (item.type === 'reply') return JSON.stringify([item.live?.text ?? item.step.text, !!item.live, item.t, whole, here.full.has(item.step?.i)])
+  return JSON.stringify([item.text, item.bad, whole])
 }
 
+/* ---------- thinking and actions ---------- */
+
+// one block of the process: a line that sums it up, and the actions that are shown
+function fillProcess(node, item, fresh) {
+  node.className = 'item proc'
+  let head = node.querySelector(':scope > .run'), rows = node.querySelector(':scope > .rows')
+  if (!rows) node.append(rows = el('div', 'rows'))
+  if (!item.run) head?.remove()
+  else {
+    if (!head) {
+      head = button('run', '')
+      head.onclick = () => toggleRun(head)
+      node.prepend(head)
+    }
+    const { run } = item, sig = `${run.open}\n${run.words}\n${run.ms}\n${run.failed}`
+    head.steps = run.steps
+    if (head.sig !== sig) {
+      head.sig = sig
+      const arrow = el('span', 'arrow', run.open ? '▾' : '▸'), words = el('span', 'col', `${run.words}・${span(run.ms / 1000)}`)
+      arrow.setAttribute('aria-hidden', 'true')
+      if (run.failed) words.append(el('span', 'failed', `・${run.failed} 個失敗`))
+      head.replaceChildren(arrow, words)
+      head.setAttribute('aria-expanded', run.open)
+    }
+  }
+  const working = isLive(app.selected()?.status), mine = here.actions
+  reconcile(rows, item.rows, entry => entry.step.k === 'tool' ? actions.create(mine) : newRow(), (box, entry) => {
+    const action = entry.step.k === 'tool', row = action ? box.firstElementChild : box
+    row.dataset.inner = entry.inner ? '1' : ''
+    const write = () => {
+      const data = stepRow(entry.step, Date.now(), working)
+      fillRow(row, data)
+      return data.running
+    }
+    const running = write()
+    if (running) tickers.push(write)
+    if (!action) return
+    box.step = entry.step
+    box.running = running
+    box.classList.toggle('inner', !!entry.inner)
+    actions.paint(mine, box, fresh)
+  })
+}
+
+function toggleRun(head) {
+  const fold = here.actions.fold, was = head.getAttribute('aria-expanded') === 'true'
+  for (const step of head.steps) {
+    // closing a block also tucks away the details inside it; they are still open when you come back
+    if (was) { fold.runs.delete(step.i); if (fold.details.has(step.i)) fold.tucked.add(step.i) }
+    else { fold.runs.add(step.i); fold.tucked.delete(step.i) }
+  }
+  chatPane.holdAt(head, paint)
+}
+
+/* ---------- messages ---------- */
+
 // long words fold at 320px (`short`: 96px); `cut` ones are fetched whole when opened
-function folding(key, text, step, short = false) {
-  const clip = el('div', short ? 'msg-clip short' : 'msg-clip'), body = el('div', 'md'), more = button('more-full', ''), open = openOf(here.id).has(key)
+function folding(pane, key, text, step, short = false) {
+  const clip = el('div', short ? 'msg-clip short' : 'msg-clip'), body = el('div', 'md'), more = button('more-full', ''), id = `${key}/full`, open = openOf(here.id).has(id)
   const full = open && step ? here.full.get(step.i) : null
   renderMarkdown(body, full?.text ?? text)
   if (full?.over) body.append(el('p', 'log-note', '內容太長，後面沒有顯示'))
@@ -451,8 +444,8 @@ function folding(key, text, step, short = false) {
   more.setAttribute('aria-expanded', open)
   more.onclick = async () => {
     const set = openOf(here.id), mine = here, node = more.closest('.item')
-    stuck = false
-    if (set.has(key)) set.delete(key)
+    pane.release()
+    if (set.has(id)) set.delete(id)
     else {
       if (step?.cut && !mine.full.has(step.i)) {
         setText(more, '讀取中…')
@@ -461,13 +454,10 @@ function folding(key, text, step, short = false) {
         if (!got) return setText(more, '讀不到這則內容，按一下再試')
         mine.full.set(step.i, got)
       }
-      set.add(key)
+      set.add(id)
     }
     if (here !== mine || !node?.isConnected) return soon()
-    const edge = scroll.getBoundingClientRect().top, top = node.getBoundingClientRect().top
-    paint()
-    // its start stays where it was; folding one that began above the view brings the start down to it
-    scroll.scrollTop += node.getBoundingClientRect().top - (set.has(key) ? top : Math.max(top, edge))
+    pane.holdAt(node, paint)
   }
   more.dataset.always = step?.cut || open ? '1' : ''
   more.hidden = !more.dataset.always
@@ -476,12 +466,20 @@ function folding(key, text, step, short = false) {
 
 // long ones fade out and get the button
 function measure(node) {
-  const clip = node.querySelector('.msg-clip'), more = node.querySelector('.more-full')
+  const clip = node.querySelector('.msg-clip'), more = clip?.nextElementSibling
   if (!clip?.clientWidth) return
   const tall = clip.firstElementChild.offsetHeight > (clip.classList.contains('short') ? SHORT : TALL)
   clip.classList.toggle('tall', tall && !clip.classList.contains('open'))
   more.hidden = !(tall || more.dataset.always)
   node.dataset.measured = '1'
+}
+// the same for the parts of an action's detail; everything is measured before anything changes
+function measureSections(nodes) {
+  const tall = nodes.map(node => node.querySelector('.clip').firstElementChild.offsetHeight > SECTION)
+  nodes.forEach((node, n) => {
+    node.classList.toggle('tall', tall[n])
+    node.lastElementChild.hidden = !tall[n]
+  })
 }
 
 function fillMessage(node, item) {
@@ -490,8 +488,8 @@ function fillMessage(node, item) {
   node.classList.add('msg')
   if (mine && item.to) node.replaceChildren(el('p', 'who', `傳給 ${item.to.name}（請主 agent 轉達）`), bubble)
   else if (mine) node.replaceChildren(bubble)
-  else node.replaceChildren(el('p', 'who', `主 agent・${clock(item.t)}`), bubble)
-  bubble.append(...folding(item.key, mine ? item.text : item.live?.text ?? item.step.text, item.step))
+  else node.replaceChildren(el('p', 'who', clock(item.t)), bubble)
+  bubble.append(...folding(chatPane, item.key, mine ? item.text : item.live?.text ?? item.step.text, item.step))
   if (!mine) return
   const under = el('p', 'under')
   if (item.state === 'opening') under.textContent = '正在開啟 session…'
@@ -511,73 +509,6 @@ function fillResult(node, item) {
   delete node.dataset.measured
   node.classList.add('msg')
   const box = el('div', 'result-card')
-  box.append(...folding(item.key, item.text), el('p', 'result-only', '只在這裡顯示，不會存進對話'))
+  box.append(...folding(chatPane, item.key, item.text), el('p', 'result-only', '只在這裡顯示，不會存進對話'))
   node.replaceChildren(box)
-}
-
-/* ---------- what agents say to each other ---------- */
-
-const ENDED = { completed: '完成了，沒有留下內容', failed: '失敗，沒有完成', killed: '被停止了' }
-
-// the same bubble as the main agent's reply; a subagent's only differs in colour
-function fillEntry(node, item) {
-  const bubble = el('div', item.from === 'sub' ? 'bubble sub' : 'bubble'), i = item.step.i
-  delete node.dataset.measured
-  node.classList.add('msg')
-  node.replaceChildren(el('p', 'who', `${item.who}・${clock(item.t)}`), bubble)
-  watcher.unobserve(node)
-  near.delete(node)
-  const none = () => bubble.append(el('p', item.status === 'failed' || item.status === 'killed' ? 'bubble-note bad' : 'bubble-note', ENDED[item.status] ?? '（沒有內容）'))
-  if (!item.need) return item.text ? bubble.append(...folding(item.key, item.text, item.step)) : none()
-  const got = here.details.get(i)
-  if (!got) {
-    bubble.append(el('p', 'bubble-note', '讀取中…'))
-    node.need = { i, detail: !item.need.content }
-    watcher.observe(node) // observing afresh reports where it is now
-    return
-  }
-  if (got.failed) {
-    const again = button('more-full', '再試一次')
-    again.onclick = () => {
-      here.details.delete(i)
-      node.need = { i, detail: !item.need.content }
-      near.add(node)
-      pump()
-      soon()
-    }
-    bubble.append(el('p', 'bubble-note', '讀不到內容'), again)
-    return
-  }
-  const found = item.need.content ? got : got.sections.find(s => s.label === item.need.detail && !s.empty && !s.pending)
-  if (!found?.text) return none()
-  bubble.append(...folding(item.key, found.text, null, item.from === 'main'))
-  if (found.over) bubble.append(el('p', 'log-note', '內容太長，後面沒有顯示'))
-}
-
-// fetches for the bubbles near the view, a few at a time
-function pump() {
-  for (const node of near) {
-    if (loading >= LOADS) return
-    const { i, detail } = node.need
-    if (node.isConnected && here.asked.has(i)) continue // on its way
-    near.delete(node)
-    if (node.isConnected && !here.details.has(i)) load(here, i, detail)
-  }
-}
-
-// a subagent's report, or what was sent along with a dispatch or a message
-async function load(mine, i, detail) {
-  const epoch = mine.epoch
-  loading++
-  mine.asked.add(i)
-  const res = await fetch(`/api/session/${mine.id}/step/${i}${detail ? '/detail' : ''}?epoch=${epoch}`).catch(() => null)
-  const got = res?.ok ? await res.json().catch(() => null) : null
-  loading--
-  mine.asked.delete(i)
-  if (mine.epoch === epoch) mine.details.set(i, got ?? { failed: true })
-  if (here === mine) {
-    arrived = true
-    soon()
-    pump()
-  } else if (here) pump()
 }

@@ -23,7 +23,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
 
 // as the user's own environment, without what belongs to this program or to another Claude session
-const terminalEnv = env => Object.fromEntries(Object.entries(env).filter(([key]) => !/^(CLAUDECODE|CLAUDE_CODE_.*|AGENT_CONSOLE_.*)$/i.test(key)))
+// (started from inside Claude Code, it also inherits what that sets for its own commands: no colors, no git questions)
+const terminalEnv = env => {
+  const drop = env.CLAUDECODE ? /^(CLAUDECODE|CLAUDE_CODE_.*|AGENT_CONSOLE_.*|NO_COLOR|GIT_EDITOR|GIT_ASKPASS|GIT_TERMINAL_PROMPT)$/i : /^(CLAUDE_CODE_.*|AGENT_CONSOLE_.*)$/i
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !drop.test(key)))
+}
 
 function say(message) {
   if (!server || server.destroyed) return

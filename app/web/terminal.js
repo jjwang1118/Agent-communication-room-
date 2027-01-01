@@ -1,11 +1,14 @@
 // Terminal block: the terminals of the current project, one shown at a time.
 import { $, el, button, setText, reconcile } from './dom.js'
+import { iconButton } from './icons.js'
 import { createMenu } from './menu.js'
 import { createSender } from './terminal-send.js'
 import { align } from './terminal-align.js'
+import { neighbour } from './terminal-next.js'
 import { loadLibs, createView, createSearch } from './terminal-view.js'
 
 const MIN = 140, STEP = 20, WAIT = 1000, SETTLED = 150, ENDED = '終端機已結束，按任意鍵關閉'
+const OFFLINE = '和操作台的連線中斷了，連回後會自動接上'
 const CRASHED = '終端機意外中止，裡面的程式已經結束'
 const PROBLEM = {
   package: '終端機需要的套件還沒安裝',
@@ -17,20 +20,32 @@ const lists = new Map() // project key -> what the server last said about it
 const active = new Map(load()) // project key -> terminal id
 let app, libs = null, loading = true
 let watched = '', seen = null, shownId = '' // the project asked about; how many terminals it had
-let closing = '', userOpened = false, wantFocus = false, pendingAdd = null, creating = false, failed = null, timer = null, fitting = null, renaming = ''
+let closing = '', userOpened = false, wantFocus = false, pendingAdd = null, creating = false, failed = null, timer = null, fitting = null, renaming = '', listing = false
+let fresh = null // the one just made here, until the server's list has it
+let lost = false // was connected before, and is not now
 let box, grip, name, plus, kindsButton, clearButton, closeButton, body, list, overlay, messageText, retry, note, search, menu, panel, dialog
 
 function load() {
   try { return JSON.parse(sessionStorage.getItem('terminals')) ?? [] } catch { return [] }
 }
+// stays the same through a reload: whose width counts goes by it
+const windowId = (() => {
+  try {
+    const id = sessionStorage.getItem('window') ?? crypto.randomUUID()
+    sessionStorage.setItem('window', id)
+    return id
+  } catch { return '' }
+})()
 const projectKey = () => (app.settings.all ? app.selected()?.key : app.settings.project) ?? ''
 const info = () => lists.get(watched)
 const terms = () => info()?.terms ?? []
 const current = () => terms().find(t => t.id === active.get(watched)) ?? terms().at(-1)
 const currentView = () => views.get(current()?.id)
 
-function activate(id) {
-  active.set(watched, id)
+// kept for after a reload; no id: forgotten
+function activate(id, project = watched) {
+  if (id) active.set(project, id)
+  else active.delete(project)
   try { sessionStorage.setItem('terminals', JSON.stringify([...active])) } catch {}
 }
 
@@ -88,9 +103,8 @@ async function askSize() {
   const room = t && view?.room()
   if (!room || !sender.online || (t.cols === room.cols && t.rows === room.rows && view.term.cols === room.cols && view.term.rows === room.rows)) return
   try {
-    const res = await sender.post('resize', { id: t.id, ...room })
-    // another window typed last: its width counts
-    if (res.status === 200) resizeInStep(view, await res.json())
+    // when another window typed last its width counts; what the size becomes is said in step with the output
+    await sender.post('resize', { id: t.id, ...room })
   } catch {}
 }
 // after what is still being drawn, which was made for the size before
@@ -106,7 +120,10 @@ async function create(kind, auto) {
   try {
     const res = await sender.post('create', { project, kind, auto, ...room })
     const value = res.status === 204 ? {} : await res.json().catch(() => ({}))
-    if (value.id) active.set(project, value.id)
+    if (value.id) {
+      activate(value.id, project)
+      fresh = { project, id: value.id }
+    }
     else if (!res.ok && !value.problem) failed = { project, kind, text: value.error ?? '和程式的連線有問題' }
   } catch { failed = { project, kind, text: '和程式的連線有問題' } }
   creating = false
@@ -166,18 +183,29 @@ function rename(id) {
   input?.focus()
   input?.select()
 }
-function finishRename(input, keep) {
+function finishRename(input, keep, back) {
   if (!renaming) return
   const id = renaming, value = input.value.trim()
   renaming = ''
   if (keep && value) sender.post('rename', { id, name: value }).catch(() => {})
   draw()
-  currentView()?.term.focus()
+  // not when the user went somewhere else: that is where the focus belongs
+  if (back) currentView()?.term.focus()
 }
 
 function drawList() {
-  const all = terms()
+  const all = terms(), typing = list.querySelector('input'), focused = typing && document.activeElement === typing
   list.hidden = all.length < 2
+  const left = all.some(t => t.id === renaming)
+  if (renaming && (list.hidden || !left)) {
+    // no row to type in any more: what was typed counts if the terminal is still there
+    const id = renaming, value = typing?.value.trim()
+    renaming = ''
+    if (left && value) sender.post('rename', { id, name: value }).catch(() => {})
+    if (focused) wantFocus = true
+  }
+  const at = focused && [typing.selectionStart, typing.selectionEnd]
+  listing = true // moving or removing the field takes its focus, which is not the user leaving it
   const items = list.hidden ? [] : all.map(t => ({ key: t.id === renaming ? `${t.id}:name` : t.id, t }))
   reconcile(list, items, ({ t, key }) => {
     if (key !== t.id) {
@@ -189,9 +217,9 @@ function drawList() {
         if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
         event.preventDefault()
         event.stopPropagation()
-        finishRename(input, event.key === 'Enter')
+        finishRename(input, event.key === 'Enter', true)
       }
-      input.onblur = () => finishRename(input, true)
+      input.onblur = () => { if (!listing) finishRename(input, true, false) }
       return input
     }
     const row = button('term-row', '')
@@ -207,6 +235,11 @@ function drawList() {
     node.title = t.name
     node.setAttribute('aria-current', t.id === current()?.id)
   })
+  listing = false
+  if (focused && typing.isConnected && document.activeElement !== typing) {
+    typing.focus()
+    typing.setSelectionRange(...at)
+  }
 }
 
 // puts the block in step with what is known
@@ -216,15 +249,16 @@ function draw() {
   if (!open) return
   applyHeight(app.settings.terminalHeight)
   const t = current(), view = t && viewOf(t.id), problem = info()?.problem
-  if (t && !active.has(watched)) activate(t.id)
+  // a new one that is on its way comes to the front, not the one before it
+  const coming = creating || pendingAdd || (fresh?.project === watched && !terms().some(n => n.id === fresh.id))
+  if (t && !coming && active.get(watched) !== t.id) activate(t.id)
+  drawList()
   for (const [id, other] of views) if (other !== view) other.node.hidden = true
   if (view) {
     const changed = shownId !== t.id || !view.opened
     view.show()
     view.term.options.disableStdin = !sender.online
     if (changed && view.opened) { if (shownId !== t.id) search.hide(); shownId = t.id; fit() }
-    // a new one that is on its way gets the focus, not the one before it
-    const coming = creating || pendingAdd || !terms().some(n => n.id === active.get(watched))
     if (wantFocus && !coming && view.opened) {
       wantFocus = false
       userOpened = false
@@ -237,7 +271,6 @@ function draw() {
   name.title = name.textContent
   clearButton.disabled = closeButton.disabled = !t || !sender.online
   plus.disabled = kindsButton.disabled = !watched || !!problem || !sender.online
-  drawList()
 
   const error = failed?.project === watched ? failed : null
   const crashed = !t && !creating && !problem && info()?.crashed
@@ -246,6 +279,7 @@ function draw() {
     : !loading && !libs ? PROBLEM.package
     : error ? `終端機打不開：${error.text}`
     : crashed ? CRASHED
+    : lost && !t ? OFFLINE
     : creating || (t && t.status === 'running' && !view?.got) || (!t && !info()) ? '正在啟動…' : ''
   setText(messageText, text)
   retry.hidden = !error && !crashed
@@ -266,6 +300,8 @@ function autoCreate() {
 // asks the server about the project on screen, and only while the block is open
 function watch() {
   const project = app.settings.terminal ? projectKey() : ''
+  // cut off: what is known stays on screen, and is asked for again once connected
+  if (lost && project !== watched) { watched = project; renaming = ''; search.hide() }
   // nothing may arrive before there is something to draw it with
   if (project === watched || !sender.online || loading) return
   if (watched && project) userOpened = false
@@ -279,17 +315,18 @@ function watch() {
   search.hide()
   const have = {}
   for (const t of lists.get(project)?.terms ?? []) if (views.get(t.id)?.seq) have[t.id] = views.get(t.id).seq
-  sender.post('watch', { project, have }).catch(() => {})
+  sender.post('watch', { project, have, window: windowId }).catch(() => {})
 }
 
 export function connected(id) {
   sender.connect(id)
+  lost = false
   watched = ''
   if (app.data) { watch(); draw() }
 }
 export function disconnected() {
   sender.disconnect()
-  watched = ''
+  lost = true
   if (app.data) draw()
 }
 
@@ -307,13 +344,17 @@ function write(view, data, reply, live) {
 
 export function message(msg) {
   if (msg.type === 'list') {
-    for (const t of lists.get(msg.project)?.terms ?? []) {
+    const before = lists.get(msg.project)?.terms ?? []
+    for (const t of before) {
       if (msg.terms.some(n => n.id === t.id)) continue
+      // it had the focus: the one that takes its place gets it
+      if (views.get(t.id)?.node.contains(document.activeElement)) wantFocus = true
       views.get(t.id)?.dispose()
       views.delete(t.id)
-      if (active.get(msg.project) === t.id) active.delete(msg.project)
+      if (active.get(msg.project) === t.id) activate(neighbour(before, msg.terms, t.id), msg.project)
       if (closing === t.id) { closing = ''; wantFocus = true }
     }
+    if (fresh?.project === msg.project) fresh = null
     lists.set(msg.project, msg)
     if (msg.project !== watched) return
     msg.terms.forEach(ended)
@@ -323,7 +364,7 @@ export function message(msg) {
     if (pendingAdd && !msg.problem) create(pendingAdd.kind)
     pendingAdd = null
     // the last one is gone: the whole block folds away; not saved, as the user did not choose it
-    if (gone && app.settings.terminal) { app.settings.terminal = false; return app.render() }
+    if (gone && app.settings.terminal) { app.settings.terminal = wantFocus = false; return app.render() }
   } else {
     const view = viewOf(msg.id), t = terms().find(t => t.id === msg.id)
     if (!view) return
@@ -380,16 +421,12 @@ function build() {
   grip.setAttribute('aria-valuemin', MIN)
   const head = el('div', 'term-head')
   name = el('span', 'term-name')
-  plus = button('', '＋')
-  plus.title = '新增終端機（Ctrl+Shift+`）'
-  plus.setAttribute('aria-label', '新增終端機')
-  kindsButton = button('', '⌄')
-  kindsButton.title = '選擇種類'
-  kindsButton.setAttribute('aria-label', '選擇種類')
+  plus = iconButton('', 'plus', '新增終端機（Ctrl+Shift+`）')
+  kindsButton = iconButton('', 'down', '選擇種類')
   kindsButton.setAttribute('aria-haspopup', 'menu')
-  clearButton = button('', '清除')
-  closeButton = button('', '關閉這個終端機')
-  const fold = button('', '收合')
+  clearButton = iconButton('', 'clear', '清除畫面')
+  closeButton = iconButton('', 'trash', '關閉這個終端機')
+  const fold = iconButton('', 'tuck', '收合終端機')
   head.append(el('h2', '', '終端機'), name, plus, kindsButton, clearButton, closeButton, fold)
 
   const main = el('div', 'term-main')
@@ -459,7 +496,6 @@ export function mount(context) {
   app = context
   build()
   // after the header's own handler has switched it
-  $('termToggle').title = 'Ctrl+`'
   $('termToggle').addEventListener('click', () => {
     if (!app.settings.terminal) return
     userOpened = wantFocus = true

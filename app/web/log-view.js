@@ -4,10 +4,10 @@ import { el, button, setText, setAttr, setClass } from './dom.js'
 import { stepRow, span, isLive, yourWords } from './plain-tool.js'
 import { groupTurns, buildEntries, turnSpan, clockLabel } from './log-groups.js'
 import { render as renderMarkdown, plainText, firstText } from './markdown.js'
+import { createActionRows, fillRow } from './action-rows.js'
 
 const KEEP = 2000, TALL = 260
 const TOO_LONG = '內容太長，後面沒有顯示'
-const NO_DETAIL = '讀不到這個動作的細節'
 
 // what is folded, remembered per log until the page is reloaded
 const folds = new Map()
@@ -97,6 +97,20 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
   observer.observe(log)
   // text can change height on its own (long parts laid out late, fonts): a resting log stays on its line
   if (sub) observer.observe(list)
+
+  const actions = createActionRows({
+    alive: mine => data === mine,
+    resize: (mine, node, change) => resize(mine, node, change),
+    arrive: (mine, change) => arrive(mine, change),
+    find: i => list.querySelector(`[data-key="s${i}"]`),
+    measure: nodes => measureTall(nodes),
+    // an action opened in a closed turn keeps its row there
+    toggled: (mine, i, open) => {
+      if (!open) { if (mine.fold.kept.delete(i)) mine.stale = true; return }
+      const turn = mine.turns.find(t => t.steps.some(s => s.i === i))
+      if (turn && !isOpen(mine.fold, turn)) mine.fold.kept.add(i)
+    },
+  })
 
   const atBottom = () => log.scrollTop + log.clientHeight >= log.scrollHeight - 14
   const toBottom = () => { log.scrollTop = 1e9 }
@@ -199,14 +213,6 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
     }
   }
 
-  function fill(row, data) {
-    const [left, right] = row.children
-    setClass(row, `step${data.cls ? ' ' + data.cls : ''}${data.bad ? ' bad' : ''}${row.dataset.inner ? ' inner' : ''}`)
-    setText(left, data.left)
-    setText(right, data.right)
-    if (data.title && row.title !== data.title) row.title = data.title
-  }
-
   const plains = new WeakMap() // step -> its words without markdown signs
   function plain(step) {
     if (!plains.has(step)) plains.set(step, plainText(step.k === 'you' ? yourWords(step.text) : step.text))
@@ -224,18 +230,7 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
       const row = el('div', 'step')
       row.append(el('span'), el('span'))
       if (entry.step.k !== 'tool') return row
-      // an action: a line you can press, with its detail below (not a button, so its words can be selected)
-      const box = el('div', 'act')
-      row.setAttribute('role', 'button')
-      row.tabIndex = 0
-      row.onclick = () => toggleDetail(mine, box)
-      row.onkeydown = event => {
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        event.preventDefault()
-        if (!event.repeat) toggleDetail(mine, box, true)
-      }
-      box.append(row)
-      return box
+      return actions.create(mine, row)
     }
     if (entry.type === 'msg') return el('div', 'msg-row')
     if (entry.type === 'foot') return el('div', 'turn-foot')
@@ -317,117 +312,6 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
     resize(mine, node, () => showFull(node, true, mine.full.get(step.i)))
   }
 
-  /* ---------- the detail of an action ---------- */
-
-  function toggleDetail(mine, box, byKey) {
-    if (data !== mine) return
-    const row = box.firstElementChild, picked = getSelection()
-    // selecting words is not pressing
-    if (!byKey && !picked.isCollapsed && picked.containsNode(row, true)) return
-    const { details, tucked, kept } = mine.fold, i = box.step.i, fresh = []
-    resize(mine, box, () => {
-      tucked.delete(i)
-      if (details.has(i)) {
-        details.delete(i)
-        mine.details.delete(i)
-        if (kept.delete(i)) mine.stale = true
-      } else {
-        details.add(i)
-        const turn = mine.turns.find(t => t.steps.some(s => s.i === i))
-        if (turn && !isOpen(mine.fold, turn)) kept.add(i)
-      }
-      paintDetail(mine, box, fresh)
-      measureTall(fresh)
-    })
-  }
-
-  // Asks the server; what is already shown stays until the answer is here.
-  async function loadDetail(mine, i, finished) {
-    const held = mine.details.get(i)
-    const entry = { data: held?.data, loading: true, finished }
-    mine.details.set(i, entry)
-    let got = null
-    try {
-      const res = await fetch(`${mine.base}/step/${i}/detail?epoch=${mine.epoch}`)
-      if (res.ok) got = await res.json()
-    } catch {}
-    // closed, asked again, or another session in the meantime
-    if (data !== mine || mine.details.get(i) !== entry) return
-    entry.loading = false
-    entry.data = got
-    const box = list.querySelector(`[data-key="s${i}"]`)
-    if (box) arrive(mine, () => {
-      const fresh = []
-      paintDetail(mine, box, fresh)
-      measureTall(fresh)
-    })
-  }
-
-  function createSection(mine, i, at, section, waiting) {
-    const node = el('div', `sec${section.bad ? ' bad' : ''}`), clip = el('div', 'clip'), more = button('more-full', '')
-    const body = el('div', 'sec-body'), key = `${i}:${at}`
-    if (section.pending || section.empty) {
-      body.classList.add('quiet')
-      body.textContent = section.pending ? waiting : section.text
-    } else if (section.kind === 'diff') {
-      for (const [sign, text] of section.lines) body.append(el('div', sign === '+' ? 'add' : sign === '-' ? 'gone' : 'same', `${sign === '-' ? '−' : sign} ${text}`))
-      if (section.over) body.append(el('div', 'same', section.over))
-    } else if (section.kind === 'md') {
-      body.classList.add('md')
-      renderMarkdown(body, section.text)
-    } else body.textContent = section.text
-    clip.append(body)
-    more.onclick = () => {
-      const open = !mine.fold.full.has(key)
-      if (open) mine.fold.full.add(key)
-      else mine.fold.full.delete(key)
-      resize(mine, node, () => showFull(node, open))
-    }
-    node.append(el('div', 'sec-name', section.label), clip, more)
-    showFull(node, mine.fold.full.has(key))
-    return node
-  }
-
-  // Brings the part below an action up to date. Sections that did not change are left alone.
-  function paintDetail(mine, box, fresh) {
-    const step = box.step, i = step.i, open = mine.fold.details.has(i)
-    setAttr(box.firstElementChild, 'aria-expanded', open)
-    box.classList.toggle('on', open)
-    let panel = box.children[1]
-    if (!open) return void panel?.remove()
-    if (!panel) box.append(panel = el('div', 'detail'))
-
-    let entry = mine.details.get(i)
-    const finished = !!step.res
-    // not read yet, or read while it was still running and it has finished since
-    if (!entry || (!entry.loading && entry.data?.pending && finished && !entry.finished)) {
-      loadDetail(mine, i, finished)
-      entry = mine.details.get(i)
-    }
-    if (!entry.data) {
-      const state = entry.loading ? 'loading' : 'failed'
-      if (panel.state === state) return
-      panel.state = state
-      if (entry.loading) return panel.replaceChildren(el('p', 'log-note', '讀取中…'))
-      const retry = button('retry', NO_DETAIL)
-      retry.onclick = () => resize(mine, box, () => { mine.details.delete(i); paintDetail(mine, box, []) })
-      return panel.replaceChildren(retry)
-    }
-    if (panel.state !== 'ok') panel.replaceChildren()
-    panel.state = 'ok'
-    const waiting = box.running ? '還在執行…' : step.res?.k === 'int' ? '中斷' : '沒有完成'
-    entry.data.sections.forEach((section, at) => {
-      const current = panel.children[at], sig = JSON.stringify(section) + (section.pending ? waiting : '')
-      if (current?.sig === sig) return
-      const node = createSection(mine, i, at, section, waiting)
-      node.sig = sig
-      if (current) current.replaceWith(node)
-      else panel.append(node)
-      fresh.push(node)
-    })
-    while (panel.children.length > entry.data.sections.length) panel.lastElementChild.remove()
-  }
-
   // long ones fade out and get the button; everything is measured before anything changes
   function measureTall(nodes) {
     const tall = nodes.map(node => {
@@ -503,7 +387,7 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
       row.dataset.inner = entry.inner ? '1' : ''
       const write = () => {
         const data = stepRow(entry.step, Date.now(), live)
-        fill(row, data)
+        fillRow(row, data)
         return data.running
       }
       const running = write()
@@ -512,7 +396,7 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
       node.step = entry.step
       node.running = running
       node.classList.toggle('inner', !!entry.inner)
-      paintDetail(mine, node, fresh)
+      actions.paint(mine, node, fresh)
     }
   }
 
@@ -696,8 +580,6 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
     wrap, foldAll, show, receive, update,
     get info() { return data?.info ?? null },
     get quick() { return data?.quick ?? null },
-    get error() { return !!data?.error },
-    set error(value) { if (data) { data.error = value; data.stale = true } },
     // what another log needs to start from the same place
     snapshot: () => data && (data.info || data.error) ? { error: data.error, reset: true, epoch: data.epoch, first: data.first, now: data.info, steps: [...data.steps.values()] } : null,
     // you are selecting words here, or you scrolled away or folded something yourself
