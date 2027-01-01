@@ -1,5 +1,6 @@
 // Session list, search box and sidebar collapse.
 import { $, el, button, setText, setAttr, setClass, lastFolder, ago, reconcile } from './dom.js'
+import { setIcon } from './icons.js'
 import { menuOpen } from './menu.js'
 
 const PAGE = 20
@@ -58,9 +59,7 @@ function applyCollapsed() {
   document.body.classList.toggle('collapsed', collapsed)
   document.body.classList.toggle('overlay', overlaid())
   shade.hidden = !overlaid()
-  setText(toggle, collapsed ? '»' : '«')
-  toggle.title = collapsed ? '展開清單' : '收合清單'
-  toggle.setAttribute('aria-label', toggle.title)
+  setIcon(toggle, collapsed ? 'right' : 'left', collapsed ? '展開清單' : '收合清單')
   toggle.setAttribute('aria-expanded', !collapsed)
 }
 

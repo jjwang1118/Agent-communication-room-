@@ -296,8 +296,9 @@ function paint() {
   const view = here.view
   // twenty of your messages to begin with: fetch further back until they are here
   if (hasOlder() && yourCount() < limit() && !here.loadFailed) loadEarlier()
-  const outbox = [...(view?.outbox ?? []).filter(o => o.state !== 'failed'), ...here.local,
-    ...here.unsent.failed.filter(o => !retrying.has(o.uuid))]
+  // one line for one message: the answer to a send and the news of its state come in either order, and a failure says more
+  const outbox = [...new Map([...(view?.outbox ?? []).filter(o => o.state !== 'failed'), ...here.local,
+    ...here.unsent.failed.filter(o => !retrying.has(o.uuid))].map(o => [o.uuid, o])).values()]
   const steps = [...here.steps.values()]
   const fold = here.actions.fold
   pinSelected(fold)

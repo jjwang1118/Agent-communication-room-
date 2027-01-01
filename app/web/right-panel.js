@@ -1,12 +1,26 @@
 // The right column: one tab of content at a time above the changed files, and folding the column away.
 // Another tab is one more line in TABS; its content goes into pane(id).
-import { $, el, button, setText } from './dom.js'
+import { $, el } from './dom.js'
+import { iconButton, setIcon } from './icons.js'
 
-const TABS = [{ id: 'talk', name: '溝通' }]
+const TABS = [{ id: 'talk', name: '溝通', icon: 'talk' }, { id: 'todo', name: 'TO DO', icon: 'todo' }]
 const narrow = matchMedia('(max-width:1000px)')
 let app, column, row, shut, tabs = [], panes = new Map(), shown = ''
 
 export const pane = id => panes.get(id)
+
+// a number on a tab, such as what waits for you; also said in its name
+export function badge(id, count, words) {
+  const { tab } = tabs.find(t => t.id === id), name = TABS.find(t => t.id === id).name
+  let mark = tab.querySelector('.badge')
+  if (!count) mark?.remove()
+  else {
+    if (!mark) tab.append(mark = el('b', 'badge'))
+    if (mark.textContent !== String(count)) mark.textContent = count
+    mark.setAttribute('aria-hidden', 'true')
+  }
+  tab.setAttribute('aria-label', count ? `${name}，${words}` : name)
+}
 
 export function mount(context) {
   app = context
@@ -15,14 +29,14 @@ export function mount(context) {
   const list = el('div', 'tabs')
   list.setAttribute('role', 'tablist')
   list.setAttribute('aria-label', '右欄')
-  shut = button('fold', '»')
+  shut = iconButton('fold', 'right', '收起右欄')
   shut.onclick = () => {
     app.save({ rightShut: !app.settings.rightShut })
     render()
     shut.focus()
   }
-  tabs = TABS.map(({ id, name }) => {
-    const tab = button('tab', name), body = el('div', 'tab-pane')
+  tabs = TABS.map(({ id, name, icon }) => {
+    const tab = iconButton('tab', icon, name), body = el('div', 'tab-pane')
     tab.id = `tab-${id}`
     tab.setAttribute('role', 'tab')
     tab.setAttribute('aria-controls', `pane-${id}`)
@@ -66,9 +80,7 @@ export function render() {
   const held = closed && column.contains(document.activeElement) && !row.contains(document.activeElement)
   column.closest('main').classList.toggle('shut', closed)
   shut.hidden = narrow.matches
-  setText(shut, closed ? '«' : '»')
-  shut.title = closed ? '打開右欄' : '收起右欄'
-  shut.setAttribute('aria-label', shut.title)
+  setIcon(shut, closed ? 'left' : 'right', closed ? '打開右欄' : '收起右欄')
   shut.setAttribute('aria-expanded', !closed)
   for (const tab of tabs) {
     const selected = tab.id === id

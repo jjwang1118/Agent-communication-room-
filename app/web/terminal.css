@@ -11,7 +11,8 @@
 .term-head{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 14px 4px}
 .term-head h2{flex:none;font-size:14px}
 .term-name{flex:1 1 40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--soft)}
-.term-head button{min-height:32px;font-size:14px;padding:0 10px}
+.term-head button{min-height:32px;width:34px}
+.term-head .icon{width:18px;height:18px}
 .term-main{flex:1;display:flex;min-height:0}
 .term-body{flex:1;position:relative;overflow:hidden;cursor:text}
 .term-view{position:absolute;inset:0 0 2px 14px}

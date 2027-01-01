@@ -97,8 +97,9 @@
 .composer-error{color:var(--red)}
 .composer-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px}
 .composer-buttons{display:flex;justify-content:flex-end;gap:8px;margin-left:auto}
-.composer-row button{min-height:38px;font-size:14px}
-.send{background:var(--teal);border-color:var(--teal);color:#0d2826;font-weight:700;min-width:76px}
+.composer-row button{min-height:40px;width:48px}
+.send{background:var(--teal);border-color:var(--teal);color:#0d2826}
+.composer .composer-row .interrupt{border-color:#ffc878;color:#ffc878}
 .confirm{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;border:1px solid #ffc878;border-radius:12px;padding:8px}
 .confirm p{flex:1 0 100%;color:var(--ink)}
 .confirm button{min-height:34px;font-size:14px}

@@ -99,6 +99,11 @@ header{display:flex;align-items:center;gap:14px;padding:10px 20px;border-bottom:
 .title h1,.title p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
 .title h1{min-height:27px}
 .title p{color:var(--soft);font-size:14px;min-height:21px}
+/* buttons with only an icon; the name is the tooltip */
+.icon{display:block;width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.icon-button,#collapse{display:inline-flex;align-items:center;justify-content:center;padding:0}
+.icon-button[hidden]{display:none}
+#termToggle{width:44px}
 #termToggle[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
 #view{grid-row:2;min-height:0;overflow:auto}
 #note{grid-row:3;margin:0;padding:1px 14px 2px;text-align:right;font-size:13px;color:#ffc878;min-height:22px}
@@ -117,8 +122,9 @@ main section{display:grid;grid-template-rows:auto minmax(0,1fr);align-content:st
 /* the right column: tabs, what the shown one holds, and the changed files under it */
 .tabrow{flex:none;display:flex;gap:6px;padding:10px 12px;border-bottom:1px solid var(--line)}
 .tabs{flex:1;display:flex;gap:6px}
-.tabs .tab{flex:1}
-.tabrow button{min-height:36px;padding:0 12px;font-size:14px}
+.tabs .tab{flex:0 1 52px}
+.tabrow button{min-height:36px}
+.tabrow .fold{width:40px;margin-left:auto}
 .tabs .tab[aria-selected=true]{border-color:var(--teal);color:var(--teal);background:#122a2c}
 .tab-pane{flex:1;display:flex;flex-direction:column;min-height:0}
 #files{flex:none;max-height:40%;min-height:0;overflow-y:auto;border-top:1px solid var(--line)}
@@ -131,7 +137,8 @@ main section{display:grid;grid-template-rows:auto minmax(0,1fr);align-content:st
   .shut .tabrow{flex-direction:column;align-items:center;padding:10px 6px;border:0;min-height:0;overflow:hidden auto}
   .shut .fold{order:-1}
   .shut .tabs{flex:none;flex-direction:column}
-  .shut .tabs .tab{flex:none;writing-mode:vertical-rl;padding:10px 4px}
+  .shut .tabs .tab{flex:none}
+  .shut .tabrow button{width:38px}
   .shut .right>:not(.tabrow){display:none}
 }
 #files .head{min-height:44px}#files h2{font-size:16px}

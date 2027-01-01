@@ -12,6 +12,7 @@ import { createTranscripts } from './transcript.mjs'
 import { createSubagents } from './subagents.mjs'
 import { createGit } from './git.mjs'
 import { createControl, Refused } from './control.mjs'
+import { createTasks, Stop, WHY } from './tasks.mjs'
 import { createFiles } from './files.mjs'
 import { createRestore, createUndo, Kept } from './restore.mjs'
 import { createUsage, usageFolder } from './usage.mjs'
@@ -27,6 +28,8 @@ const CONTROL_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 // bytes; a message of 100,000 characters can take four each, and some more when escaped
 const BODY_MAX = { send: 700000, model: 2000, mode: 200, answer: 100000, interrupt: 100 }
 const TERM_PATH = /^\/api\/term\/(watch|create|close|rename|input|resize|clear|ack)$/
+const LISTED_MAX = 200
+const TASKS_PATH = /^\/api\/tasks\/(add|confirm|finish|delete|undo|edit|keep|move|putback|dismiss|start|continue|rework)$/
 const STREAM_PATH = /^\/api\/stream\/(open|close)$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
@@ -76,6 +79,21 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     defaultKind: () => settings.value.shell,
     ...terminalOptions,
   })
+  const tasks = createTasks({ dir })
+  const projectOf = key => store.snapshot(settings.value.opened).projects.find(p => p.key === key)
+  // the list of the project a window is on, when it has changed
+  function sendTasks(polled = false) {
+    const seen = new Map()
+    for (const res of clients) {
+      const project = res.tasks && projectOf(res.tasks)
+      if (!project) continue
+      let next = seen.get(project.key)
+      if (next === undefined) seen.set(project.key, next = JSON.stringify(tasks.view(project.key, project.folder, polled)))
+      if (next === res.tasksSent) continue
+      res.tasksSent = next
+      res.write(`event: tasks\ndata: ${next}\n\n`)
+    }
+  }
   const undo = createUndo(dir)
   const files = createFiles({ store, claudeDir, dir, git, undo, control, editRoot })
   const restore = createRestore({ files, undo })
@@ -144,6 +162,7 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     try { await control.poll() } catch {}
     push()
     for (const id of new Set([...clients].map(c => c.watching))) sendFiles(id).catch(() => {})
+    try { sendTasks(true) } catch {}
     usage?.tick()
     const now = readVersion()
     if (now && now !== reported) { reported = now; onVersion() }
@@ -194,6 +213,10 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     try { body = await readBody(req, BODY_MAX[what]) } catch { return reply(400, { error: '內容的格式不對，或太大' }) }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: '內容的格式不對' })
     try {
+      if (what === 'send' && listed.has(body.retry)) {
+        const got = await retryListed(id, body)
+        return reply(got.status, got.value)
+      }
       const done = what === 'send' ? await control.send(id, body) : what === 'model' ? await control.setModel(id, body)
         : what === 'mode' ? await control.setMode(id, body)
         : what === 'answer' ? control.answer(id, body) : await control.interrupt(id)
@@ -255,6 +278,81 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
       reply(error instanceof Kept ? 409 : 500, { error: error instanceof Kept ? error.message : '程式出錯了' })
     }
     await sendFiles(session).catch(() => {})
+  }
+
+  // messages the list has sent, so that 再試一次 in the conversation does what the list's button does
+  // Kept in a file of the app's own: it restarts itself at every update, and the page still offers 再試一次.
+  const listedFile = path.join(dir, 'listed.json'), saved = readJson(listedFile)
+  const listed = new Map((Array.isArray(saved) ? saved : []).filter(e => Array.isArray(e) && typeof e[0] === 'string'
+    && typeof e[1]?.project === 'string' && ['start', 'continue', 'rework'].includes(e[1].what)).slice(-LISTED_MAX)) // uuid -> { project, what, id, note }
+  function remember(uuid, sent) {
+    listed.set(uuid, sent)
+    if (listed.size > LISTED_MAX) listed.delete(listed.keys().next().value)
+    try { writeJson(listedFile, [...listed]) } catch {} // the message goes all the same
+  }
+
+  // Writes what has to be written, then tells the main agent; `before` goes in front of the words.
+  async function tellAgent(project, session, thing, message, before = '') {
+    remember(message.uuid, { project: project.key, ...thing })
+    const job = tasks.message(project.key, project.folder, thing.what, thing)
+    // from here on a failure is written under the thing itself
+    const failed = (status, reason) => {
+      const { noted, said } = job.fail(reason)
+      sendTasks()
+      return { status, value: { error: said, noted } }
+    }
+    try {
+      job.write()
+      sendTasks()
+      await control.send(session, { ...message, text: before + job.text })
+      const why = await control.delivered(session, message.uuid)
+      if (why) return failed(409, why)
+      job.handed()
+    } catch (error) {
+      const known = error instanceof Stop || error instanceof Refused
+      return failed(known ? error.status : 500, known ? error.message : '程式出錯了')
+    }
+    // it can still fail after it was handed over
+    control.watch(session, message.uuid, why => { if (why) job.fail(why); else job.done(); sendTasks() })
+    sendTasks()
+    return { status: 200, value: { ok: true } }
+  }
+
+  // 再試一次 on one of those: the same as pressing the list's button again
+  async function retryListed(session, body) {
+    const { project: key, ...thing } = listed.get(body.retry), project = projectOf(key)
+    if (!project || !store.snapshot().sessions.some(s => s.id === session && s.key === key)) return { status: 409, value: { error: WHY.changed } }
+    // what the page puts in front of a message: the files you took back since the last one
+    const before = /^（我在操作台復原了這些檔案：[^\n]*）\n\n/.exec(String(body.text))?.[0] ?? ''
+    try {
+      return await tellAgent(project, session, thing, { uuid: String(body.uuid), retry: body.retry }, before)
+    } catch (error) {
+      if (!(error instanceof Stop)) throw error
+      return { status: error.status, value: { error: error.message === WHY.gone ? WHY.changed : error.message } }
+    } finally {
+      sendTasks()
+    }
+  }
+
+  // the page names a project, a file of its list and a conversation, never a path
+  async function taskAction(req, res, what) {
+    const reply = (status, value) => send(res, status, JSON.stringify(value), 'application/json')
+    let body
+    try { body = await readBody(req, 16384) } catch { return reply(400, { error: '內容的格式不對，或太大' }) }
+    const project = typeof body?.project === 'string' && projectOf(body.project)
+    if (!project) return reply(404, { error: '找不到這個專案' })
+    try {
+      if (!['start', 'continue', 'rework'].includes(what)) return reply(200, { ok: true, ...tasks.run(project.key, project.folder, what, body) })
+      const session = store.snapshot().sessions.find(s => s.id === body.session && s.key === project.key)
+      if (!session) return reply(409, { error: '請先選這個專案的一個對話' })
+      const got = await tellAgent(project, session.id, { what, id: body.id, note: body.note }, { uuid: crypto.randomUUID() })
+      reply(got.status, got.value)
+    } catch (error) {
+      const known = error instanceof Stop || error instanceof Refused
+      reply(known ? error.status : 500, { error: known ? error.message : '程式出錯了' })
+    } finally {
+      sendTasks()
+    }
   }
 
   async function openFolder(res) {
@@ -350,6 +448,8 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
       }
       const fileWhat = /^\/api\/files\/(keep|keepnow|restore|unrestore|recover|back|told)$/.exec(pathname)
       if (fileWhat) return fileAction(req, res, fileWhat[1])
+      const listed = TASKS_PATH.exec(pathname)
+      if (listed) return taskAction(req, res, listed[1])
       const action = CONTROL_PATH.exec(pathname)
       if (action) return act(req, res, action[1], action[2])
       const terminal = TERM_PATH.exec(pathname)
@@ -367,6 +467,13 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
           if (!known) git.unwatch(client)
           else git.watch(client, body.git)
           return send(res, known || body.git === '' ? 204 : 404)
+        }
+        // which project's list this window shows
+        if (body.tasks !== undefined) {
+          client.tasks = typeof body.tasks === 'string' && projectOf(body.tasks) ? body.tasks : ''
+          client.tasksSent = ''
+          sendTasks()
+          return send(res, client.tasks || body.tasks === '' ? 204 : 404)
         }
         client.watching = typeof body.id === 'string' && store.transcript(body.id) ? body.id : ''
         client.chat = client.files = client.wholeList = ''

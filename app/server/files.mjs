@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { pidAlive } from './sessions.mjs'
 import { createParser, createReader } from './transcript.mjs'
 import { DIFF_BYTES, DIFF_LINES, DIFF_MS, SLICE_MS, diffSteps, inSlices, splitLines } from './line-diff.mjs'
+import { isListFile, ours } from './tasks.mjs'
 
 export const FILE_MAX = 20 * 1024 * 1024
 const LINES_SHOWN = 2000, HELD = 3, LIST_DIFF_MS = 100, PART_MS = 300
@@ -437,10 +438,11 @@ export function createFiles({ store, claudeDir, dir, git, undo, control, editRoo
       if (!found) files.set(key, found = { file, all: [], backup: null })
       return found
     }
+    const listed = ours(folder)
     for (const change of changes) {
       if (!local(change.path)) continue
       const file = long(change.path)
-      if (!secret(claude, file)) at(file).all.push(change)
+      if (!secret(claude, file) && !(listed && isListFile(folder, file))) at(file).all.push(change)
     }
     for (const [name, backup] of backups) {
       const found = files.get(long(path.resolve(cwd || s.folder, name)).toLowerCase())

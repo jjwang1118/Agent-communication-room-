@@ -1,5 +1,6 @@
 // Terminal block: the terminals of the current project, one shown at a time.
 import { $, el, button, setText, reconcile } from './dom.js'
+import { iconButton } from './icons.js'
 import { createMenu } from './menu.js'
 import { createSender } from './terminal-send.js'
 import { align } from './terminal-align.js'
@@ -420,16 +421,12 @@ function build() {
   grip.setAttribute('aria-valuemin', MIN)
   const head = el('div', 'term-head')
   name = el('span', 'term-name')
-  plus = button('', '＋')
-  plus.title = '新增終端機（Ctrl+Shift+`）'
-  plus.setAttribute('aria-label', '新增終端機')
-  kindsButton = button('', '⌄')
-  kindsButton.title = '選擇種類'
-  kindsButton.setAttribute('aria-label', '選擇種類')
+  plus = iconButton('', 'plus', '新增終端機（Ctrl+Shift+`）')
+  kindsButton = iconButton('', 'down', '選擇種類')
   kindsButton.setAttribute('aria-haspopup', 'menu')
-  clearButton = button('', '清除')
-  closeButton = button('', '關閉這個終端機')
-  const fold = button('', '收合')
+  clearButton = iconButton('', 'clear', '清除畫面')
+  closeButton = iconButton('', 'trash', '關閉這個終端機')
+  const fold = iconButton('', 'tuck', '收合終端機')
   head.append(el('h2', '', '終端機'), name, plus, kindsButton, clearButton, closeButton, fold)
 
   const main = el('div', 'term-main')
@@ -499,7 +496,6 @@ export function mount(context) {
   app = context
   build()
   // after the header's own handler has switched it
-  $('termToggle').title = 'Ctrl+`'
   $('termToggle').addEventListener('click', () => {
     if (!app.settings.terminal) return
     userOpened = wantFocus = true

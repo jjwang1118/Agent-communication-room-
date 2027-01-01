@@ -1,5 +1,6 @@
 // Where you talk to the agent: who it goes to, the message box, send and interrupt.
 import { el, button, setText, setAttr } from './dom.js'
+import { iconButton } from './icons.js'
 import { createMenu } from './menu.js'
 import { createCommandMenu } from './commands.js'
 import { isSendKey, parseCommand, knownCommand } from './command-list.js'
@@ -16,7 +17,7 @@ const store = {
 export function createComposer(host) {
   const root = el('div', 'composer'), why = el('p', 'composer-why'), body = el('div', 'composer-body')
   const to = button('to-button', ''), box = el('textarea', 'message'), relay = el('p', 'relay', '會請主 agent 轉達')
-  const said = el('p', 'composer-error'), row = el('div', 'composer-row'), buttons = el('div', 'composer-buttons'), stop = button('interrupt', '中斷'), send = button('send', '送出')
+  const said = el('p', 'composer-error'), row = el('div', 'composer-row'), buttons = el('div', 'composer-buttons'), stop = iconButton('interrupt', 'interrupt', '中斷'), send = iconButton('send', 'send', '送出（Enter）')
   // what Claude does not know about yet: files you restored
   const tell = el('div', 'tell'), telling = el('p'), skip = button('tell-skip', '✕')
   const confirm = el('div', 'confirm'), sure = button('interrupt', '中斷'), cancel = button('', '取消'), question = el('p')

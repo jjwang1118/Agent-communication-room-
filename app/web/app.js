@@ -6,6 +6,7 @@ import * as header from './header.js'
 import * as mainAgent from './main-agent.js'
 import * as subagent from './subagent.js'
 import * as rightPanel from './right-panel.js'
+import * as todo from './todo.js'
 import * as communication from './communication.js'
 import * as files from './files.js'
 import * as git from './git.js'
@@ -14,7 +15,7 @@ import * as terminal from './terminal.js'
 import * as streams from './stream.js'
 import * as start from './start.js'
 
-const BLOCKS = [switcher, sessions, header, mainAgent, subagent, rightPanel, communication, files, git, usage, terminal, start]
+const BLOCKS = [switcher, sessions, header, mainAgent, subagent, rightPanel, todo, communication, files, git, usage, terminal, start]
 
 function loadPicks() {
   try { return new Map(JSON.parse(sessionStorage.getItem('picks'))) } catch { return new Map() }
@@ -100,12 +101,13 @@ function connect() {
   events = new EventSource('/api/events')
   events.onmessage = event => { $('note').textContent = ''; receive(JSON.parse(event.data)) }
   events.addEventListener('version', event => updated(event.data))
-  events.addEventListener('hello', event => { streams.connected(event.data); communication.connected(event.data); git.connected(event.data); terminal.connected(event.data) })
+  events.addEventListener('hello', event => { streams.connected(event.data); communication.connected(event.data); git.connected(event.data); todo.connected(event.data); terminal.connected(event.data) })
   events.addEventListener('stream', event => streams.message(JSON.parse(event.data)))
   events.addEventListener('term', event => terminal.message(JSON.parse(event.data)))
   events.addEventListener('files', event => files.changed(JSON.parse(event.data)))
   events.addEventListener('git', event => git.overview(JSON.parse(event.data)))
-  events.addEventListener('chat', event => communication.chat(JSON.parse(event.data)))
+  events.addEventListener('chat', event => { const view = JSON.parse(event.data); communication.chat(view); todo.chat(view) })
+  events.addEventListener('tasks', event => todo.changed(JSON.parse(event.data)))
   events.addEventListener('live', event => communication.live(JSON.parse(event.data)))
   events.onopen = () => { $('note').textContent = '' }
   events.onerror = () => { streams.disconnected(); terminal.disconnected(); $('note').textContent = '和程式的連線中斷了。如果一直沒有恢復，請關閉視窗，再雙擊一次 start.cmd。' }
@@ -114,7 +116,7 @@ function connect() {
 // A search does not hold it back, nor a message left in the box: that one is still there afterwards.
 let version, waiting = null
 const busy = () => !getSelection().isCollapsed
-  || [...document.querySelectorAll('.ask-note,.ask-own,.message:focus')].some(field => field.value.trim())
+  || [...document.querySelectorAll('.ask-note,.ask-own,.message:focus,.todo-input')].some(field => field.value.trim())
 function updated(next) {
   version ??= next
   if (next === version || waiting) return

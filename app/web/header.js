@@ -1,5 +1,6 @@
 // Title, folder and branch of the selected session, plus the terminal switch.
-import { $, el, button, setText, lastFolder } from './dom.js'
+import { $, el, setText, lastFolder } from './dom.js'
+import { iconButton } from './icons.js'
 
 let app, title, where, toggle
 
@@ -8,7 +9,7 @@ export function mount(context) {
   const box = el('div', 'title'), end = el('div', 'header-end')
   title = el('h1')
   where = el('p')
-  toggle = button('', '終端機')
+  toggle = iconButton('', 'terminal', '終端機（Ctrl+`）')
   toggle.id = 'termToggle'
   toggle.onclick = () => { app.save({ terminal: !app.settings.terminal }); app.render() }
   box.append(title, where)

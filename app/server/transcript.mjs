@@ -366,7 +366,8 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     if (a.commandMode === 'task-notification' || text.startsWith('<task-notification')) notice(text, time, true)
     else if (subagent && fromAbove(a.origin)) told(text, time)
     else if (kind === 'peer' || kind === 'coordinator') peer(a.origin, text, time)
-    else if (kind === 'human' && !a.isMeta) typed(text, time, true, true)
+    // newer versions of Claude Code leave out where it came from when you typed it
+    else if (!a.isMeta && (kind === 'human' || (!kind && a.commandMode === 'prompt'))) typed(text, time, true, kind === 'human')
   }
 
   function take(line) {
