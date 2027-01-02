@@ -1,6 +1,7 @@
 // What one tool call was given and what came back, read from the transcript only when asked for.
 // Read only; nothing is kept after the answer is sent.
 import fsp from 'node:fs/promises'
+import { imageData } from './images.mjs'
 import { dropReminders, eachLine, isSkipped } from './sessions.mjs'
 import { toolResult } from './transcript.mjs'
 
@@ -37,13 +38,16 @@ function blockText(content) {
 }
 
 function output(name, block, out) {
-  const said = () => dropReminders(blockText(block.content)).replace(/<\/?tool_use_error>/g, '')
+  // pictures the page shows are not named in words as well
+  const pics = imageData(block.content).length
+  const words = pics ? block.content.filter(b => !imageData([b]).length) : block.content
+  const said = () => dropReminders(blockText(words)).replace(/<\/?tool_use_error>/g, '')
   if (block.is_error) return said() || str(out)
   // these answers are instructions for the model, not results
   if (out?.status === 'async_launched') return '已在背景開始。完成後，回報會出現在後面的紀錄裡。'
   if (out?.backgroundTaskId) return '已在背景執行。'
   if (name === 'Bash' || name === 'PowerShell') {
-    if (out?.isImage) return '〔圖片〕'
+    if (out?.isImage) return pics ? '' : '〔圖片〕'
     if (typeof out?.stdout === 'string' && !out.backgroundTaskId) return [out.stdout, str(out.stderr)].map(s => s.replace(/\s+$/, '')).filter(Boolean).join('\n')
   }
   if ((name === 'Agent' || name === 'Task') && Array.isArray(out?.content)) return blockText(out.content)
@@ -125,13 +129,15 @@ export function detailSections(name, input, result) {
     case 'WebSearch': sections = [part('關鍵字', str(input.query))]; break
     default: sections = !Object.keys(input).length ? [] : [part('內容', Object.entries(input).map(([key, value]) => `${key}：${show(value)}`).join('\n'))]
   }
-  if (failed || stopped || wantsResult || !block) {
+  // how many pictures came back; they are shown under the result, whatever the tool
+  const images = imageData(block?.content).length
+  if (failed || stopped || wantsResult || images || !block) {
     const label = failed ? '失敗原因' : '結果'
     if (!block) sections.push({ label, kind: 'text', text: '', pending: true })
-    else if (stopped) sections.push({ label, kind: 'text', text: bothEnds(clean(halted(outcome, block, result.row))) })
+    else if (stopped) sections.push({ label, kind: 'text', text: bothEnds(clean(halted(outcome, block, result.row))), ...(images && { images }) })
     else {
       const text = clean(output(name, block, out))
-      sections.push(text.trim() ? { label, kind: failed ? 'text' : kind, text: bothEnds(text), ...(failed && { bad: true }) }
+      sections.push(text.trim() || images ? { label, kind: failed ? 'text' : kind, text: bothEnds(text), ...(failed && { bad: true }), ...(images && { images }) }
         : { label, kind: 'text', text: '沒有輸出', empty: true, ...(failed && { bad: true }) })
     }
   }

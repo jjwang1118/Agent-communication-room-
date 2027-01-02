@@ -123,7 +123,7 @@ export function modelName(id = '') {
   return kind ? kind[0].toUpperCase() + kind.slice(1) + (major ? ` ${major}${minor ? `.${minor}` : ''}` : '') : id
 }
 
-const WORDS = { think: '思考中', wait: '等 subagent 回報', done: '完成', failed: '失敗', killed: '被停止了', unfinished: '沒有完成' }
+const WORDS = { think: '思考中', wait: '等 subagent 回報', done: '完成', failed: '失敗', killed: '被停止了', unfinished: '已中斷' }
 export const BALL = { tool: 'tool', think: 'think', wait: 'wait', done: 'done', unfinished: 'done', failed: 'stopped', killed: 'stopped' }
 export const COLOR = { tool: 'tool', think: 'think', failed: 'stopped', killed: 'stopped' }
 

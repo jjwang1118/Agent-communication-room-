@@ -1,4 +1,6 @@
 // Holds the state shared by the blocks and redraws them when data or choices change.
+// first, so that its Esc is heard before anyone else's
+import './images.js'
 import { $, button } from './dom.js'
 import * as switcher from './switcher.js'
 import * as sessions from './sessions.js'

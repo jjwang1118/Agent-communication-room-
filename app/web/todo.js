@@ -8,14 +8,15 @@ const NS = 'http://www.w3.org/2000/svg'
 const GUARD = 500 // 可以 does nothing this soon after it appears
 const DONE_SHOWN = 5
 const SENDS = new Set(['start', 'continue', 'rework']) // these tell the main agent, which takes a while
+const PARTS = [['what', '做什麼'], ['why', '為什麼'], ['how', '怎麼做']] // the explanation of a thing
 
 let app, conn = '', watched = null, project = null, data = null, view = null
-let ui, root, scroller, head, tail, why, sum, fill, count, waiting, removed, empty, list, more, add, addBox, said, undoBar, unread
+let ui, root, scroller, head, tail, why, sum, fill, count, waiting, removed, empty, list, more, add, addForm, addBox, addBody, addMore, said, undoBar, unread
 let held = '' // the id being dragged
 
 // open: id -> 'edit' or 'rework'; kept: rework boxes that stay while another one is opened, so what was typed is not lost
 // sending: id -> what is being told; waiting: the other actions not answered yet, done one after another through `line`
-const fresh = () => ({ adding: false, open: new Map(), kept: new Set(), ghosts: new Map(), expanded: new Set(), all: false, undo: null, error: '',
+const fresh = () => ({ adding: false, explaining: false, open: new Map(), kept: new Set(), ghosts: new Map(), expanded: new Set(), history: new Set(), all: false, undo: null, error: '',
   sending: new Map(), waiting: new Map(), line: Promise.resolve() })
 
 const svg = (tag, attrs) => {
@@ -30,15 +31,30 @@ const field = (tag, label, max) => {
   node.placeholder = label
   return node
 }
-// Enter does it, Esc gives up; the keys of an input method choosing words are its own
-function keys(node, done, cancel) {
+// the three boxes of the explanation, each under its name
+function bodyFields(values = {}) {
+  const box = el('div'), fields = {}
+  for (const [key, label] of PARTS) {
+    const wrap = el('label', 'todo-label', label), input = field('textarea', label, 2000)
+    input.placeholder = ''
+    input.value = values[key] ?? ''
+    wrap.append(input)
+    box.append(wrap)
+    fields[key] = input
+  }
+  return { box, fields }
+}
+
+// Enter does it (Ctrl+Enter where `many` lines can be written), Esc gives up; the keys of an input method
+// choosing words are its own
+function keys(node, done, cancel, many) {
   let composing = false
   node.addEventListener('compositionstart', () => { composing = true })
   node.addEventListener('compositionend', () => { composing = false })
   node.addEventListener('keydown', event => {
     if (composing || event.isComposing || event.keyCode === 229) return
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel() }
-    else if (isSendKey(event, composing)) { event.preventDefault(); if (!event.repeat) done() }
+    else if (many ? event.key === 'Enter' && event.ctrlKey : isSendKey(event, composing)) { event.preventDefault(); if (!event.repeat) done() }
   })
 }
 
@@ -64,8 +80,19 @@ export function mount(context) {
   more.onclick = () => { ui.all = !ui.all; paint() }
   add = button('plus', '＋ 新增一件事')
   add.onclick = () => { ui.adding = true; ui.error = ''; paint(); addBox.focus() }
+  const giveUp = () => { closeAdd(); add.focus() }
+  addForm = el('div', 'todo-add')
   addBox = field('input', '新增一件事', 200)
-  keys(addBox, addOne, () => { closeAdd(); add.focus() })
+  keys(addBox, addOne, giveUp)
+  addBody = bodyFields()
+  for (const input of Object.values(addBody.fields)) keys(input, addOne, giveUp, true)
+  addMore = button('', '加上說明')
+  addMore.onclick = () => { ui.explaining = true; paint(); addBody.fields.what.focus({ preventScroll: true }); reveal(addForm) }
+  const yes = button('yes', '加入'), no = button('', '取消'), acts = el('div', 'acts')
+  yes.onclick = addOne
+  no.onclick = giveUp
+  acts.append(yes, addMore, no)
+  addForm.append(addBox, addBody.box, acts)
   unread = el('p', 'todo-bad')
   const foot = el('div', 'todo-foot')
   said = el('p', 'todo-error')
@@ -77,15 +104,19 @@ export function mount(context) {
   foot.append(said, undoBar)
   head = el('div')
   tail = el('div')
-  scroller.append(head, why, sum, removed, empty, list, more, add, addBox, unread, tail)
+  scroller.append(head, why, sum, removed, empty, list, more, add, addForm, unread, tail)
   root.append(scroller, foot)
   rightPanel.pane('todo').append(root)
   paint()
 }
 
+const addInputs = () => [addBox, ...Object.values(addBody.fields)]
+function clearAdd() {
+  for (const input of addInputs()) input.value = ''
+}
 function closeAdd() {
-  ui.adding = false
-  addBox.value = ''
+  ui.adding = ui.explaining = false
+  clearAdd()
   paint()
 }
 
@@ -118,7 +149,7 @@ export function render() {
     project = next
     data = null
     ui = fresh()
-    addBox.value = ''
+    clearAdd()
     list.replaceChildren()
     removed.replaceChildren()
   }
@@ -158,8 +189,10 @@ function run(what, body = {}) {
 async function addOne() {
   const title = addBox.value.trim(), mine = ui
   if (!title) return
+  const typed = () => JSON.stringify(addInputs().map(input => input.value.trim())), was = typed()
+  const body = Object.fromEntries(PARTS.map(([key]) => [key, addBody.fields[key].value]))
   // something else may have been typed by the time it is answered
-  if (await run('add', { title }) && ui === mine && addBox.value.trim() === title) {
+  if (await run('add', { title, body }) && ui === mine && typed() === was) {
     closeAdd()
     add.focus()
   }
@@ -205,18 +238,23 @@ const send = (what, item, extra) => run(what, { id: item.id, session: session()?
 const locked = item => ui.sending.has(item.id) || item.sent === 'sending'
 
 function startEdit(node, item) {
-  const box = field('input', '名稱', 200)
+  const box = field('input', '名稱', 200), { box: parts, fields } = bodyFields(item.body)
   box.value = item.title
   const done = async () => {
     const mine = ui
     if (!box.value.trim()) return
-    if (await run('edit', { id: item.id, title: box.value }) && ui === mine) stopEdit(item.id, 'edit')
+    // only what you changed is sent: what the agent wrote meanwhile in the rest stays
+    const body = Object.fromEntries(PARTS.map(([key]) => [key, fields[key].value]).filter(([key, value]) => value !== (item.body?.[key] ?? '')))
+    const changed = { ...box.value !== item.title && { title: box.value }, ...Object.keys(body).length && { body } }
+    if ((!Object.keys(changed).length || await run('edit', { id: item.id, ...changed })) && ui === mine) stopEdit(item.id, 'edit')
   }
-  keys(box, done, () => stopEdit(item.id, 'edit'))
+  const cancelled = () => stopEdit(item.id, 'edit')
+  keys(box, done, cancelled)
+  for (const input of Object.values(fields)) keys(input, done, cancelled, true)
   const save = button('yes', '儲存'), cancel = button('', '取消')
   save.onclick = done
-  cancel.onclick = () => stopEdit(item.id, 'edit')
-  editor(node, item.id, 'edit', box, [save, cancel])
+  cancel.onclick = cancelled
+  editor(node, item.id, 'edit', [box, parts], [save, cancel])
 }
 function startRework(node, item) {
   const box = field('textarea', '哪裡要改', 2000)
@@ -233,7 +271,7 @@ function startRework(node, item) {
   const go = button('yes go', '送出'), cancel = button('', '取消'), cannot = el('p', 'task-why')
   go.onclick = done
   cancel.onclick = () => stopEdit(item.id, 'rework')
-  editor(node, item.id, 'rework', box, [go, cancel], cannot)
+  editor(node, item.id, 'rework', [box], [go, cancel], cannot)
 }
 const rowOf = id => list.querySelector(`[data-key="${id}"]`)
 function shut(id) {
@@ -242,14 +280,14 @@ function shut(id) {
   ui.ghosts.delete(id)
   rowOf(id)?.lastChild.replaceChildren()
 }
-function editor(node, id, mode, box, buttons, ...under) {
+function editor(node, id, mode, boxes, buttons, ...under) {
   for (const other of [...ui.open.keys()]) if (other !== id && !ui.kept.has(other)) shut(other)
   ui.open.set(id, mode)
   const row = el('div', 'acts')
   row.append(...buttons)
-  node.lastChild.replaceChildren(box, row, ...under)
+  node.lastChild.replaceChildren(...boxes, row, ...under)
   paint()
-  box.focus({ preventScroll: true })
+  boxes[0].focus({ preventScroll: true })
   reveal(node.lastChild)
 }
 // scrolls the box and its buttons into view
@@ -281,7 +319,73 @@ function hint(item) {
   const last = `${item.changedBy === item.by ? '' : `${who(item.changedBy)} `}${ago(item.time)}更新`
   return item.by ? `${who(item.by)} 新增・${last}` : last
 }
-const day = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()}` }
+const two = n => String(n).padStart(2, '0')
+// 1 月 2 日 14:20, with the year when it is not this one or when asked for
+function when(t, year) {
+  const d = new Date(t)
+  return `${year || d.getFullYear() !== new Date().getFullYear() ? `${d.getFullYear()} 年 ` : ''}${d.getMonth() + 1} 月 ${d.getDate()} 日 ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+const timeOf = at => Date.parse(at.replace(' ', 'T'))
+function stamp(item) {
+  const first = item.records.find(r => r.at && /^(使用者)?新增\s*($|[，,。；;：:（(])/.test(r.text))
+  const [label, t] = item.group === 'done' ? ['完成時間', item.date] : ['新增時間', first ? timeOf(first.at) : item.added]
+  const node = el('small', 'task-time', `${label}：${when(t)}`)
+  node.title = when(t, true)
+  return node
+}
+const progress = item => `完成 ${item.steps.filter(s => s.done).length} 步，共 ${item.steps.length} 步`
+const firstLine = item => item.body.what.split('\n')[0]
+const hasDetail = item => PARTS.some(([key]) => item.body[key]) || item.steps.length > 0 || item.records.length > 0
+
+// the name, and what is under it while it is shut; pressing it opens the rest
+function heading(item, tag, ...under) {
+  const open = ui.expanded.has(item.id), openable = hasDetail(item)
+  const node = openable ? button('task-open', '') : el('div')
+  node.append(el(tag, 'task-title', item.title))
+  if (!open && item.body.what) node.append(el('span', 'task-first', firstLine(item)))
+  node.append(...under)
+  if (openable) {
+    node.dataset.act = 'open'
+    node.setAttribute('aria-expanded', open)
+    node.onclick = () => { if (!ui.expanded.delete(item.id)) ui.expanded.add(item.id); paint() }
+  }
+  return node
+}
+
+// 做什麼, 為什麼, 怎麼做, every step, then the records with the newest on top
+function detail(item) {
+  const box = el('div', 'task-detail')
+  for (const [key, label] of PARTS) {
+    if (!item.body[key]) continue
+    const part = el('div', 'task-part')
+    part.append(el('b', '', label), el('p', '', item.body[key]))
+    box.append(part)
+  }
+  if (item.steps.length) {
+    const all = el('ol', 'task-all')
+    all.append(...item.steps.map(s => el('li', s.done ? 'done' : '', s.text)))
+    box.append(all)
+  }
+  if (item.records.length) {
+    const every = ui.history.has(item.id), records = el('ul', 'task-records')
+    records.append(...item.records.slice(every ? 0 : -1).reverse().map(r => {
+      const line = el('li')
+      if (r.at) {
+        const time = el('small', '', when(timeOf(r.at)))
+        time.title = when(timeOf(r.at), true)
+        line.append(time, ' ')
+      }
+      line.append(r.text)
+      return line
+    }))
+    box.append(records)
+    if (item.records.length > 1) {
+      box.append(act('task-history', 'history', every ? '只看最新一筆' : '看全部紀錄',
+        () => { if (!ui.history.delete(item.id)) ui.history.add(item.id); paint() }))
+    }
+  }
+  return box
+}
 
 function act(cls, name, words, run) {
   const node = button(cls, words)
@@ -335,8 +439,11 @@ function draw(node, item, mode) {
   const moved = item.moved ? el('small', 'task-note', 'agent 移過來的') : null
   const failed = item.error ? el('p', 'task-error', item.error) : null
 
+  const open = ui.expanded.has(item.id)
   if (group === 'check') {
-    body.append(el('p', 'cap', '等你確認'), el('b', 'task-title', item.title))
+    body.append(el('p', 'cap', '等你確認'), heading(item, 'b'), stamp(item))
+    if (item.steps.length) body.append(el('small', 'task-note', progress(item)))
+    if (open) body.append(detail(item))
     if (item.result) body.append(el('p', 'task-result', item.result))
     if (moved) body.append(moved)
     if (item.proposal) body.append(proposal(item))
@@ -355,33 +462,22 @@ function draw(node, item, mode) {
 
   const circle = el('i', 'mark')
   circle.setAttribute('aria-hidden', 'true')
-  if (group === 'doing' && item.steps.length) {
-    const at = item.steps.findIndex(s => !s.done), open = ui.expanded.has(item.id)
-    const head = button('task-open', '')
-    head.dataset.act = 'open'
-    head.setAttribute('aria-expanded', open)
-    head.onclick = () => { if (!ui.expanded.delete(item.id)) ui.expanded.add(item.id); paint() }
-    head.append(el('span', 'task-title', item.title))
-    const now = node.stopped ? `停在第 ${at < 0 ? item.steps.length : at + 1} 步` : item.steps[at]?.text
-    if (now) head.append(el('small', 'task-note', now))
-    head.append(bars(item))
-    body.append(head)
-    if (open) {
-      const all = el('ol', 'task-all')
-      all.append(...item.steps.map(s => el('li', s.done ? 'done' : '', s.text)))
-      body.append(all)
-    }
-  } else {
-    body.append(el('span', 'task-title', item.title))
-    if (group === 'doing' && node.stopped) body.append(el('small', 'task-note', '停住了'))
+  const under = []
+  if (group === 'doing') {
+    const at = item.steps.findIndex(s => !s.done)
+    const now = !node.stopped ? item.steps[at]?.text : item.steps.length ? `停在第 ${at < 0 ? item.steps.length : at + 1} 步` : '停住了'
+    if (now) under.push(el('span', 'task-note', now))
   }
+  if (group !== 'done' && item.steps.length) under.push(el('span', 'task-note', progress(item)))
+  if (group === 'doing' && item.steps.length) under.push(bars(item))
+  body.append(heading(item, 'span', ...under), stamp(item))
+  if (open) body.append(detail(item))
   if (moved) body.append(moved)
   if (item.proposal) body.append(proposal(item))
   if (failed) body.append(failed)
   const side = []
   if (group === 'todo') side.push(sendButton('side', 'start', '開始做', () => send('start', item)))
   if (group === 'doing' && (node.stopped || item.sent || busy)) side.push(sendButton('side', 'continue', '接著做', () => send('continue', item)))
-  if (group === 'done') side.push(el('small', 'date', day(item.date)))
   main.replaceChildren(circle, body, tools, ...side)
 }
 
@@ -444,7 +540,8 @@ function update(node, item) {
     cannot.hidden = can || !reason
     setText(cannot, reason)
   }
-  const sign = JSON.stringify([item.sent, item.error, item.group, item.title, item.steps, item.result, item.proposal, item.moved, item.date, node.stopped, mode, can, reason, ui.sending.has(item.id), ui.expanded.has(item.id)])
+  const sign = JSON.stringify([item.sent, item.error, item.group, item.title, item.body, item.records, item.added, item.steps, item.result, item.proposal, item.moved, item.date,
+    node.stopped, mode, can, reason, ui.sending.has(item.id), ui.expanded.has(item.id), ui.history.has(item.id)])
   if (node.sign === sign) return
   node.sign = sign
   const focused = node.firstChild.contains(document.activeElement) ? document.activeElement.dataset.act : ''
@@ -547,7 +644,9 @@ function paint() {
   more.hidden = done.length <= DONE_SHOWN || !!reason
   setText(more, ui.all ? `只看最近 ${DONE_SHOWN} 件` : '看全部')
   add.hidden = !!reason || ui.adding
-  addBox.hidden = !ui.adding
+  addForm.hidden = !ui.adding
+  addBody.box.hidden = !ui.explaining
+  addMore.hidden = ui.explaining
   const bad = reason ? [] : data.bad
   unread.hidden = !bad.length
   setText(unread, `有 ${bad.length} 個檔案看不懂`)

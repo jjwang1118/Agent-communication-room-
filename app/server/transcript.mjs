@@ -4,6 +4,7 @@
 import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { imageData, mentioned } from './images.mjs'
 import { dropReminders, eachLine, isSkipped } from './sessions.mjs'
 import { findDetail } from './step-detail.mjs'
 
@@ -148,7 +149,7 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
   let seq = 0, rev = 0, trimmed = 0, lastTime = 0, lastCommand = { text: '', time: 0 }
   let turn = { start: 0, think: 0, spans: [], last: 0 }
   let followUp = { text: '', time: 0 }
-  let uuid = ''
+  let uuid = '', record = '' // of the row being read: the one a message was sent with, and its own
 
   function add(k, time, extra) {
     const step = { i: seq++, k, t: time, ...extra, rev: ++rev }
@@ -176,14 +177,18 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
 
   // a queued message arrives in the middle of a turn, so running tools keep running
   // `uuid` is the one the message was sent with, when the file has it
-  function userMessage(text, time, queued) {
+  // `pics`: how many pictures the row carries
+  function userMessage(text, time, queued, pics = 0) {
     if (!queued) closeOpen('none')
     turn = { start: time, think: 0, spans: [], last: time }
-    onYou?.(message(text).text)
-    add('you', time, { ...message(text), ...(queued && { queued: true }), ...(uuid && { u: uuid }) })
+    // without the row's own id they cannot be found again
+    const shown = record ? pics : 0, said = !text && pics && !shown ? '（圖片）' : text
+    onYou?.(message(said).text || '（圖片）')
+    add('you', time, { ...message(said), ...(queued && { queued: true }), ...(uuid && { u: uuid }),
+      ...(shown && { img: Array.from({ length: shown }, () => ({})), row: record }) })
   }
 
-  function typed(raw, time, queued, human) {
+  function typed(raw, time, queued, human, pics = 0) {
     let text = dropReminders(raw).replace(/<\/?pasted_content[^<>]*>/g, ' ').trim()
     const command = tag(text, 'command-name')
     if (command && text.startsWith('<command-')) {
@@ -191,7 +196,7 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
       if (text === lastCommand.text && Math.abs(time - lastCommand.time) < 2000) return // the same command, written twice
       lastCommand = { text, time }
     } else if (!human && /^(<(local-command|command|bash|ide|user-memory|system)[-_][a-z_-]*[\s>]|Caveat: The messages below)/.test(text)) return // injected blocks
-    if (text) userMessage(text, time, queued)
+    if (text || pics) userMessage(text, time, queued, pics)
   }
 
   // the main agent (or the parent) gives a subagent something more to do: a new turn starts
@@ -288,14 +293,14 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
       } else if (block?.type === 'text') {
         if (row.message.model === '<synthetic>' && !row.isApiErrorMessage) continue
         const said = message(block.text)
-        if (said.text) add('reply', time, said)
+        if (said.text) add('reply', time, { ...said, ...mentioned(block.text, row.cwd) })
       } else if (block?.type === 'tool_use' && typeof block.id === 'string' && !tools.has(block.id)) {
         tools.add(block.id)
         const name = str(block.name), input = block.input ?? {}
         // what a subagent hands back reads as its reply, not as an action
         if (subagent && name === 'SubagentHandback') {
           const said = message(input.message)
-          if (said.text) add('reply', time, { ...said, report: true })
+          if (said.text) add('reply', time, { ...said, report: true, ...mentioned(input.message, row.cwd) })
           continue
         }
         if (str(input.description)) labels.set(block.id, input.description)
@@ -354,8 +359,9 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
       closeOpen('int', time)
       return void add('stop', time, {})
     }
-    if (!text && Array.isArray(content) && content.some(b => b?.type === 'image')) return userMessage('（圖片）', time)
-    typed(text, time, false, kind === 'human')
+    const pics = imageData(content).length
+    if (!dropReminders(text).trim() && Array.isArray(content) && content.some(b => b?.type === 'image')) return userMessage(pics ? '' : '（圖片）', time, false, pics)
+    typed(text, time, false, kind === 'human', pics)
   }
 
   // a message typed or sent while the agent was busy only shows up as this kind of attachment
@@ -367,7 +373,7 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     else if (subagent && fromAbove(a.origin)) told(text, time)
     else if (kind === 'peer' || kind === 'coordinator') peer(a.origin, text, time)
     // newer versions of Claude Code leave out where it came from when you typed it
-    else if (!a.isMeta && (kind === 'human' || (!kind && a.commandMode === 'prompt'))) typed(text, time, true, kind === 'human')
+    else if (!a.isMeta && (kind === 'human' || (!kind && a.commandMode === 'prompt'))) typed(text, time, true, kind === 'human', imageData(a.prompt).length)
   }
 
   function take(line) {
@@ -381,6 +387,7 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     }
     const time = Date.parse(row.timestamp) || lastTime
     uuid = str(row.type === 'attachment' ? row.attachment?.source_uuid : row.uuid)
+    record = str(row.uuid)
     try {
       if (row.type === 'call-started') {
         const step = open.get(row.toolUseId)
@@ -431,7 +438,7 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     }
   }
 
-  const wire = ({ rev, id, foreground, full, over, old, ...step }) => step
+  const wire = ({ rev, id, foreground, full, over, old, src, row, ...step }) => step
 
   // Where a page ending before steps[end] starts: the last TURNS turns or PAGE steps, whichever reaches
   // further back, completed to the start of that turn. When that would pass PAGE_MAX steps, it starts
@@ -470,6 +477,11 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
     tool(i) {
       const step = steps[i - (steps[0]?.i ?? 0)]
       return step?.k === 'tool' ? { id: step.id } : null
+    },
+    // where the pictures of a step come from; null when it has none
+    picture(i) {
+      const step = steps[i - (steps[0]?.i ?? 0)]
+      return step?.src ? { src: step.src } : step?.row ? { row: step.row } : step?.k === 'tool' ? { tool: step.id } : null
     },
     changed: after => steps.filter(s => s.rev > after).map(wire),
   }
@@ -595,6 +607,14 @@ export function createTranscripts(store, { headers, pollMs = 500, cache = 3 } = 
       await reader.refresh()
       if (reader.epoch !== epoch) return 'stale'
       return reader.parser.content(i)
+    },
+    // where a step's pictures come from, and the file to look in
+    async picture(id, i, epoch) {
+      const { reader } = entry(id)
+      await reader.refresh()
+      if (reader.epoch !== epoch) return 'stale'
+      const which = reader.parser.picture(i)
+      return which && reader.path ? { which, file: reader.path } : null
     },
     // one step's input and result, scanned from the file one request at a time
     async detail(id, i, epoch) {

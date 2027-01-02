@@ -5,8 +5,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test, { after } from 'node:test'
 import { createApp } from '../server/index.mjs'
-import { createTasks, parse, ours, rulesFile, isListFile, RULES_FILE, WHY, addStep, setMeta, setTitle, dropSection } from '../server/tasks.mjs'
-import { folderKey } from '../server/sessions.mjs'
+import { createTasks, parse, ours, remind, isListFile, RULES_FILE, WHY, addStep, setMeta, setTitle, setBody, addRecord, dropSection } from '../server/tasks.mjs'
+import { createStore, folderKey } from '../server/sessions.mjs'
+import { createParser } from '../server/transcript.mjs'
+import { matchSent } from '../web/chat.js'
 import { uuid, tempDir, userRow, writeTranscript } from './fixture.mjs'
 import { setup, clean, FAKE, sleep } from './control-fixture.mjs'
 import { world as changedWorld } from './files-fixture.mjs'
@@ -34,6 +36,11 @@ function world(options = {}) {
 }
 const ID = '20261231-1420-a7', OTHER = '20261231-1421-b2'
 const thing = (title, extra = '') => `---\nstate: todo\norder: 10\nby: agent\n---\n# ${title}\n${extra}`
+// whether a message in this folder would go with the reminder
+const listed = folder => remind(folder, 'x') !== 'x'
+const AT = String.raw`\d{4}-\d\d-\d\d \d\d:\d\d`
+// the records of a thing, without their times
+const records = text => parse(text).records.map(r => r.text)
 
 test('a thing is read however it was written', () => {
   const got = parse('\uFEFF---\r\nstate ： doing # 進行中\r\norder:20\r\n---\r\n# 登入頁 \r\n\r\n- [x] 找\r\n- [ ] 加（寫測試）\r\n\r\n## 結果\r\n可以試 ： 打錯 5 次\r\n## 提議\r\n刪除 ： 重複了\r\n')
@@ -64,18 +71,18 @@ test('opening does not make the folder; the first thing added does', () => {
   const w = world()
   assert.deepEqual(w.view(), { project: 'p', items: [], removed: [], bad: [] })
   assert.equal(fs.existsSync(path.join(w.folder, 'agent-console')), false)
-  assert.equal(rulesFile(w.folder), null)
+  assert.equal(listed(w.folder), false)
   const id = w.add('  登入頁\n擋掉錯誤密碼  ')
   assert.match(id, /^\d{8}-\d{4}-[a-z0-9]{2}$/)
   for (const sub of ['todo', 'plan', 'done']) assert.ok(fs.statSync(path.join(w.folder, 'agent-console', sub)).isDirectory())
   const rules = fs.readFileSync(RULES_FILE, 'utf8')
   assert.equal(fs.readFileSync(path.join(w.folder, 'agent-console', 'README.md'), 'utf8'), rules.replace(/\r\n/g, '\n'))
-  assert.match(w.read('todo', id), /^---\nstate: todo\norder: 10\nby: you\nchanged: you \d{4}-\d\d-\d\d \d\d:\d\d\n---\n# 登入頁 擋掉錯誤密碼\n$/)
+  assert.match(w.read('todo', id), new RegExp(`^---\nstate: todo\norder: 10\nby: you\nchanged: you ${AT}\n---\n# 登入頁 擋掉錯誤密碼\n\n## 紀錄\n- ${AT} 使用者新增\n$`))
   const item = w.item(id)
   assert.equal(item.group, 'todo')
   assert.equal(item.by, 'you')
   assert.equal(item.changedBy, 'you')
-  assert.equal(rulesFile(w.folder), RULES_FILE)
+  assert.equal(listed(w.folder), true)
   w.change('todo', id, '# 登入頁', '# 登入畫面')
   assert.equal(w.item(id).changedBy, 'agent')
   for (const bad of ['', '   ', 'x'.repeat(201), 5]) assert.throws(() => w.add(bad), { message: WHY.long })
@@ -100,7 +107,7 @@ test('a folder of the same name that someone else made is left alone', () => {
     assert.equal(w.view().reason, WHY.foreign)
     assert.throws(() => w.add('一'), { message: WHY.foreign })
     assert.deepEqual(fs.readdirSync(base).sort(), readme ? ['README.md', 'todo'] : ['todo'])
-    assert.equal(rulesFile(w.folder), null)
+    assert.equal(listed(w.folder), false)
   }
   const w = world()
   fs.writeFileSync(path.join(w.folder, 'agent-console'), 'a file')
@@ -116,7 +123,7 @@ test('links are refused, wherever they point', () => {
   fs.symlinkSync(path.join(real.folder, 'agent-console'), path.join(a.folder, 'agent-console'), 'junction')
   assert.equal(a.view().reason, WHY.linked)
   assert.throws(() => a.add('一'), { message: WHY.linked })
-  assert.equal(rulesFile(a.folder), null)
+  assert.equal(listed(a.folder), false)
   // one of the three
   for (const sub of ['todo', 'done', 'plan']) {
     const w = world(), outside = temp()
@@ -211,7 +218,8 @@ test('delete, undo, edit and 留著', () => {
   assert.equal(fs.existsSync(w.file('todo', id)), false)
   assert.deepEqual(w.view().removed, [])
   w.run('undo', { token: undo })
-  assert.equal(w.read('todo', id), before)
+  assert.ok(w.read('todo', id).startsWith(before))
+  assert.deepEqual(records(w.read('todo', id)), ['使用者新增', '使用者按「復原」'])
   w.run('edit', { id, title: '新\n名稱' })
   assert.match(w.read('todo', id), /# 新 名稱\n/)
   fs.appendFileSync(w.file('todo', id), '\n## 提議\n刪除：重複了\n')
@@ -248,7 +256,7 @@ test('written to at the same time: your change goes onto what is there then', ()
   let times = 0
   meddle = file => { if (!times++) fs.appendFileSync(file, '\n- [x] agent 的步驟\n') }
   w.run('edit', { id, title: '我改的' })
-  assert.match(w.read('todo', id), /# 我改的\n\n- \[x\] agent 的步驟\n/)
+  assert.match(w.read('todo', id), /# 我改的\n[\s\S]*\n- \[x\] agent 的步驟\n/)
   // the same for a move between folders
   meddle = null
   w.change('todo', id, 'state: todo', 'state: check')
@@ -301,17 +309,187 @@ test('the list is not among the changed files', () => {
   assert.equal(ours(w.folder), false)
 })
 
-test('a takeover is given the rules only when the project has a list', async () => {
-  for (const has of [false, true]) {
-    const t = await setup()
-    if (has) createTasks({ dir: t.dir }).run('p', t.work, 'add', { title: '一' })
-    await t.send('你好')
-    await t.until(() => t.spawns().length, 'spawn')
-    const { args } = t.spawns()[0]
-    assert.equal(args.includes('--append-system-prompt-file'), has)
-    if (has) assert.equal(args[args.indexOf('--append-system-prompt-file') + 1], RULES_FILE)
-    await t.until(() => t.view().phase === 'idle', 'idle')
+test('the reminder goes with every message once the project has a list, and is shown nowhere', async () => {
+  const t = await setup()
+  const written = () => t.lines().filter(l => l.got?.type === 'user').map(l => l.got.message.content)
+  const say = async text => {
+    const n = written().length
+    await t.send(text)
+    await t.until(() => written().length > n && t.view().phase === 'idle', text)
+    return written().at(-1)
   }
+  assert.equal(await say('還沒有清單'), '還沒有清單')
+  assert.equal(t.spawns()[0].args.includes('--append-system-prompt-file'), false)
+  // the list is made in the middle of the conversation
+  createTasks({ dir: t.dir }).run('p', t.work, 'add', { title: '一' })
+  const got = await say('有清單了')
+  assert.match(got, /^<system-reminder>\n[^<]*agent-console\/README\.md[^<]*\n<\/system-reminder>\n有清單了$/)
+  for (const part of ['之後要做', '現在要做', '先讀那個檔案', '問問題']) assert.ok(got.includes(part), part)
+  assert.equal(await say('/compact 留下重點'), '/compact 留下重點')
+  assert.ok((await say('/a/b 是什麼')).endsWith('</system-reminder>\n/a/b 是什麼'))
+  assert.doesNotMatch(JSON.stringify(t.view()), /system-reminder/)
+  // what the conversation and its name are made of, also after a restart
+  const file = path.join(t.claudeDir, 'projects', 'p', `${t.id}.jsonl`), parser = createParser()
+  assert.match(fs.readFileSync(file, 'utf8'), /system-reminder/)
+  for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) parser.take(Buffer.from(line))
+  const steps = parser.latest()
+  assert.deepEqual(steps.filter(s => s.k === 'you').map(s => s.text), ['舊的工作', '還沒有清單', '有清單了', '/a/b 是什麼'])
+  // one bubble each: what was sent and what was read are the same message, by its number and by its words
+  const mine = t.view().outbox.filter(o => o.text === '有清單了')
+  assert.equal(matchSent(steps, mine).size, 1)
+  assert.equal(matchSent(steps.map(s => ({ ...s, u: '' })), mine).size, 1)
+})
+
+test('the reminder and the rows that come of it', async () => {
+  const w = world()
+  w.add('一')
+  const said = '  <pasted_content>貼上的</pasted_content>我打的 </system-reminder> 字'
+  const text = remind(w.folder, said), blocks = remind(w.folder, [{ type: 'text', text: '看圖' }, { type: 'image' }])
+  assert.equal(blocks.length, 3)
+  assert.match(blocks[0].text, /^<system-reminder>[\s\S]*<\/system-reminder>\n$/)
+  assert.deepEqual(blocks.slice(1), [{ type: 'text', text: '看圖' }, { type: 'image' }])
+  const parser = createParser()
+  const row = (n, o) => parser.take(Buffer.from(JSON.stringify({ uuid: `r${n}`, timestamp: '2027-01-02T00:00:00.000Z', ...o })))
+  const user = (n, content) => row(n, { type: 'user', origin: { kind: 'human' }, message: { role: 'user', content } })
+  user(1, text)
+  user(2, blocks)
+  user(3, remind(w.folder, [{ type: 'image' }]))
+  row(4, { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: remind(w.folder, '排隊的') } })
+  assert.deepEqual(parser.latest().map(s => s.text), ['貼上的 我打的 </system-reminder> 字', '看圖', '（圖片）', '排隊的'])
+  // the name of a conversation that starts with one
+  const claudeDir = temp()
+  writeTranscript(claudeDir, 'p', uuid(2), [userRow(remind(w.folder, '做一個記帳網頁'), { cwd: w.folder, timestamp: '2026-01-01T00:00:00.000Z' })])
+  const store = createStore({ claudeDir, lookup: async () => new Map() })
+  await store.refresh()
+  assert.equal(store.snapshot().sessions[0].title, '做一個記帳網頁')
+})
+
+test('old rules in a project are renewed when a message is sent', () => {
+  const w = world()
+  w.add('一')
+  const readme = path.join(w.folder, 'agent-console', 'README.md')
+  fs.writeFileSync(readme, '# 這個專案的 TO DO 和 PLAN\r\n舊的規則\r\n')
+  assert.equal(listed(w.folder), true)
+  assert.equal(fs.readFileSync(readme, 'utf8'), fs.readFileSync(RULES_FILE, 'utf8').replace(/\r\n/g, '\n'))
+  assert.deepEqual(fs.readdirSync(path.join(w.folder, 'agent-console')).sort(), ['README.md', 'done', 'plan', 'todo'])
+})
+
+test('the explanation: three parts, their lines kept, and read back as written', () => {
+  const w = world()
+  const body = {
+    what: '# 像標題\n- [ ] 像步驟\n---\n## 紀錄\n\n做什麼：像開頭\n為什麼: 半形\n怎麼做：x\n\\# 本來就有斜線\n  縮排的 - [x] y\n- [連結](x)\n  # 縮排的井號',
+    why: '- [x] 第一行\r\n第二行',
+    how: '看 src/a.js',
+  }
+  const id = w.run('add', { title: '一', body }).id, file = w.read('todo', id)
+  const want = { ...body, why: '- [x] 第一行\n第二行' }
+  assert.deepEqual(parse(file).body, want)
+  assert.deepEqual(w.item(id).body, want)
+  assert.deepEqual(parse(file).steps, [])
+  assert.equal(parse(file).proposal, null)
+  assert.deepEqual(records(file), ['使用者新增'])
+  assert.equal(parse(file).title, '一')
+  // written again without a change, and with a step after it
+  assert.deepEqual(parse(setBody(file, parse(file).body)), parse(file))
+  assert.equal(setBody(file, parse(file).body), file)
+  const stepped = parse(addStep(file, '做'))
+  assert.deepEqual([stepped.body, stepped.steps.map(s => s.text)], [want, ['做']])
+  // too long in all three together
+  assert.throws(() => w.run('add', { title: '二', body: { what: 'x'.repeat(1500), why: 'y'.repeat(501) } }), { message: WHY.body })
+  assert.equal(w.view().items.length, 1)
+  w.run('add', { title: '二', body: { what: '𠀀'.repeat(1500), why: 'y'.repeat(500) } })
+  assert.throws(() => w.run('edit', { id, body: { how: 'z'.repeat(2000) } }), { message: WHY.body })
+})
+
+test('the explanation and records of files the agent or nobody wrote', () => {
+  // without any of the three openings it is 做什麼; either colon
+  assert.deepEqual(parse('# a\n\n一句話\n第二行\n').body, { what: '一句話\n第二行', why: '', how: '' })
+  const said = parse('# a\n\n前言\n做什麼: 甲\n為什麼： 乙\n丙\n怎麼做:丁\n\n- [ ] 步\n步驟後的字\n\n## 紀錄\n- 2027-01-02 14:20 使用者新增\n* 沒有時間\n不是一筆\n')
+  assert.deepEqual(said.body, { what: '前言\n甲', why: '乙\n丙', how: '丁' })
+  assert.deepEqual(said.records, [{ at: '2027-01-02 14:20', text: '使用者新增' }, { at: '', text: '沒有時間' }])
+  const old = parse('# a\n\n- [x] b\n')
+  assert.deepEqual([old.body, old.records], [{ what: '', why: '', how: '' }, []])
+  const w = world()
+  w.add('一')
+  w.put('todo', ID, thing('舊的'))
+  assert.equal(w.item(ID).added, new Date(2026, 11, 31, 14, 20).getTime())
+  assert.deepEqual(w.item(ID).records, [])
+})
+
+test('a record is only added at the end of 紀錄', () => {
+  assert.equal(addRecord('# a', '- x'), '# a\n\n## 紀錄\n- x\n')
+  assert.equal(addRecord('# a\n\n\n', '- x'), '# a\n\n## 紀錄\n- x\n')
+  assert.equal(addRecord('# a\r\n## 紀錄\r\n- y\r\n\r\n## 提議\r\n刪除：z', '- x'), '# a\r\n## 紀錄\r\n- y\r\n- x\r\n\r\n## 提議\r\n刪除：z')
+  assert.equal(addRecord('# a\n## 紀錄', '- x'), '# a\n## 紀錄\n- x\n')
+  const full = `# a\n${'x'.repeat(64 * 1024 - 6)}\n`
+  assert.equal(addRecord(full, '- x'), full)
+})
+
+test('what you press leaves a record, and nothing else is touched', () => {
+  const w = world(), id = w.add('一')
+  const own = '---\r\nstate: check\r\norder: 10\r\nby: agent\r\n---\r\n# 一\r\n\r\n做什麼：甲  \r\n\r\n- [x] 步\r\n\r\n## 紀錄\r\n- 2026-01-01 00:00 新增\r\n\r\n## 別的\r\n  留著  \r\n'
+  w.put('todo', id, own)
+  const { undo } = w.run('confirm', { id })
+  assert.deepEqual(records(w.read('done', id)), ['新增', '使用者按「可以」'])
+  assert.ok(w.read('done', id).includes('做什麼：甲  \r\n\r\n- [x] 步\r\n'))
+  assert.ok(w.read('done', id).includes('## 別的\r\n  留著  \r\n'))
+  assert.equal(w.read('done', id).replace(/\r\n/g, '').includes('\n'), false)
+  // finished at the time pressed, however often it is written to later
+  const finished = w.item(id).date
+  w.change('done', id, /changed: .*/, 'changed: agent 2030-01-01 00:00')
+  assert.equal(w.item(id).date, finished)
+  w.run('undo', { token: undo })
+  assert.deepEqual(records(w.read('todo', id)), ['新增', '使用者按「可以」', '使用者按「復原」'])
+  // 直接完成, 可以 on one already in done/, and taking that back
+  state(w, 'todo', id, 'doing')
+  w.run('finish', { id })
+  assert.equal(records(w.read('done', id)).at(-1), '使用者直接完成')
+  const other = w.add('二')
+  fs.renameSync(w.file('todo', other), w.file('done', other))
+  const again = w.run('confirm', { id: other }).undo
+  w.run('undo', { token: again })
+  assert.deepEqual(records(w.read('done', other)), ['使用者新增', '使用者按「可以」', '使用者按「復原」'])
+  assert.equal(w.item(other).group, 'check')
+  // 要改, with what you said; taken back when it does not go
+  state(w, 'done', other, 'check')
+  const before = w.read('done', other)
+  const job = w.tasks.message('p', w.folder, 'rework', { id: other, note: '紅色' })
+  job.write()
+  assert.equal(records(w.read('todo', other)).at(-1), '使用者要改：紅色')
+  job.fail('斷了')
+  assert.equal(w.read('done', other), before)
+})
+
+test('editing writes only what you changed', () => {
+  const w = world(), id = w.add('一')
+  w.put('todo', id, thing('一', '\n沒有開頭的字\n\n- [ ] 步\n\n## 紀錄\n- 甲\n'))
+  const rest = '\n\n- [ ] 步\n\n## 紀錄\n- 甲\n'
+  w.run('edit', { id, title: '新名' })
+  assert.ok(w.read('todo', id).endsWith(`# 新名\n\n沒有開頭的字${rest}`))
+  w.run('edit', { id, body: { why: '因為\n所以' } })
+  assert.ok(w.read('todo', id).endsWith(`# 新名\n\n沒有開頭的字\n為什麼：因為\n所以${rest}`))
+  w.run('edit', { id, body: { what: '', why: '' } })
+  assert.ok(w.read('todo', id).endsWith(`# 新名${rest}`))
+  assert.deepEqual(records(w.read('todo', id)), ['甲'])
+})
+
+test('a CRLF file stays CRLF when its explanation is edited', () => {
+  const w = world(), id = w.add('一')
+  w.put('todo', id, thing('一', '\n做什麼：甲\n\n- [ ] 步\n\n## 紀錄\n- 乙\n').replace(/\n/g, '\r\n'))
+  w.run('edit', { id, body: { how: '第一行\n第二行' } })
+  const text = w.read('todo', id)
+  assert.ok(text.endsWith('# 一\r\n\r\n做什麼：甲\r\n怎麼做：第一行\r\n第二行\r\n\r\n- [ ] 步\r\n\r\n## 紀錄\r\n- 乙\r\n'))
+  assert.equal(text.replace(/\r\n/g, '').includes('\n'), false)
+})
+
+test('復原 works on a file with no room for another record', () => {
+  const w = world(), id = w.add('一')
+  const head = thing('一', '\n')
+  w.put('todo', id, head + 'x'.repeat(64 * 1024 - Buffer.byteLength(head) - 60) + '\n')
+  const { undo } = w.run('finish', { id })
+  assert.deepEqual(records(w.read('done', id)), [])
+  w.run('undo', { token: undo })
+  assert.equal(w.item(id).group, 'todo')
 })
 
 test('what the agent writes in the list does not show under changed files', async () => {
@@ -578,7 +756,7 @@ test('two copies: todo/ counts, 可以 leaves one, 復原 brings the other back'
   assert.deepEqual(files(w, 'todo'), [])
   assert.match(w.read('done', id), /# 一/)
   w.run('undo', { token: undo })
-  assert.equal(w.read('todo', id), before)
+  assert.ok(w.read('todo', id).startsWith(before))
   assert.equal(w.read('done', id), thing('舊的那份'))
 })
 
@@ -618,7 +796,8 @@ test('直接完成, and back to where it was', () => {
     const { undo } = w.run('finish', { id })
     assert.equal(w.item(id).group, 'done')
     w.run('undo', { token: undo })
-    assert.equal(w.read('todo', id), before)
+    assert.ok(w.read('todo', id).startsWith(before))
+    assert.deepEqual(records(w.read('todo', id)), ['使用者新增', '使用者直接完成', '使用者按「復原」'])
     assert.equal(w.item(id).group, from)
   }
 })
@@ -654,7 +833,7 @@ test('復原 that cannot be done changes nothing and can be pressed again', () =
   assert.equal(w.item(id).group, 'done')
   assert.deepEqual([files(w, 'todo'), files(w, 'done')], [[], [`${id}.md`]])
   w.run('undo', { token: undo })
-  assert.deepEqual(bytes(w, 'todo', id), before)
+  assert.ok(w.read('todo', id).startsWith(String(before)))
 })
 
 test('復原 of a delete whose second copy cannot be written leaves neither', () => {
@@ -854,4 +1033,33 @@ test('要改 that cannot be put back says what to press', () => {
     assert.match(w.read('todo', id), /state: doing/)
     assert.equal(w.item(id).error, `斷了。${lost}`, name)
   }
+})
+
+test('only the part of the explanation that changed is written again', () => {
+  const file = '---\nstate: todo\n---\n# 一\n\n怎麼做: 先\n  - [ ] 子項\n\n做什麼:  甲\n\n- [ ] 步驟\n', body = parse(file).body
+  assert.equal(setBody(file, body), file)
+  assert.equal(setBody(file, { ...body, what: '乙' }), file.replace('做什麼:  甲', '做什麼：乙'))
+  const why = setBody(file, { ...body, why: '因為\n# 二' })
+  assert.deepEqual(parse(why).body, { ...body, why: '因為\n# 二' })
+  assert.ok(why.includes('怎麼做: 先\n  - [ ] 子項\n') && why.includes('做什麼:  甲\n'))
+  // every way of changing, in every order of the parts
+  const L = { what: '做什麼', why: '為什麼', how: '怎麼做' }, values = ['', '甲', '甲\n\n為什麼：乙\n# 三'], eols = ['\n', '\r\n']
+  const orders = [[], ['what'], ['how', 'what'], ['why', 'what', 'how'], ['what', 'why', 'how'], ['how']]
+  for (const eol of eols) for (const order of orders) for (const tail of ['', `- [ ] 步${eol}`, `## 紀錄${eol}- x${eol}`]) {
+    const text = `# 一${eol}${eol}${order.map(k => `${L[k]}：舊${k}${eol}`).join('')}${eol}${tail}`, was = parse(text)
+    for (const what of values) for (const why of values) for (const how of values) {
+      const now = parse(setBody(text, { what, why, how }))
+      assert.deepEqual(now, { ...was, body: { what, why, how } })
+    }
+  }
+})
+
+test('a time that is none stays text, and too long an explanation of the agent does not stop an edit', () => {
+  assert.deepEqual(parse('# 一\n\n## 紀錄\n- 2027-13-40 10:00 新增\n').records, [{ at: '', text: '2027-13-40 10:00 新增' }])
+  const long = '字'.repeat(2100)
+  const w = world(), { id } = w.run('add', { title: '一' }), file = path.join(w.folder, 'agent-console', 'todo', `${id}.md`)
+  fs.writeFileSync(file, setBody(fs.readFileSync(file, 'utf8'), { what: long, why: '', how: '' }))
+  w.run('edit', { id, body: { why: '好' } })
+  assert.deepEqual(parse(fs.readFileSync(file, 'utf8')).body, { what: long, why: '好', how: '' })
+  assert.throws(() => w.run('edit', { id, body: { why: '字'.repeat(2001) } }), { message: WHY.body })
 })

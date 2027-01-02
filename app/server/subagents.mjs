@@ -130,7 +130,7 @@ async function fileEnds(file, size, head, known) {
   }
 }
 
-// What became of one subagent. The newest signal wins, so it can finish, be called back and finish again.
+// What became of one subagent; `live` is when its session was opened, or false. The newest signal wins, so it can finish, be called back and finish again.
 function judge(agent, sources, live) {
   let end = null, resume = 0
   for (const s of sources) {
@@ -143,7 +143,8 @@ function judge(agent, sources, live) {
   // meta.finished carries no time: once called back, only a later report ends it again
   if (agent.finished && !resume) return over(agent.apiError ? 'failed' : 'done', agent.last)
   if (agent.apiError && agent.last >= resume) return over('failed', agent.last)
-  return live ? { state: 'running', since, end: 0 } : over('unfinished', agent.last)
+  // it ends with the program it runs in, also when that leaves no word of it
+  return live && Math.max(since, agent.last) >= live ? { state: 'running', since, end: 0 } : over('unfinished', agent.last)
 }
 
 export function createTracker({ id, locate, live }) {
@@ -363,6 +364,12 @@ export function createSubagents(store, { headers, pollMs = 500 } = {}) {
     async content(id, agentId, i, epoch) {
       const reader = await open(id, agentId, epoch)
       return reader && reader !== 'stale' ? reader.parser.content(i) : reader
+    },
+    async picture(id, agentId, i, epoch) {
+      const reader = await open(id, agentId, epoch)
+      if (!reader || reader === 'stale') return reader
+      const which = reader.parser.picture(i)
+      return which && reader.path ? { which, file: reader.path, subagent: true } : null
     },
     async detail(id, agentId, i, epoch) {
       const reader = await open(id, agentId, epoch)

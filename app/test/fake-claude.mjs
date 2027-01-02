@@ -61,7 +61,10 @@ const synthetic = text => out({ type: 'assistant', uuid: 'synthetic-1', message:
 const LONG = `## 檢查結果\n\n| 項目 | 狀態 | 說明 |\n| --- | --- | --- |\n| 登入畫面 | 完成 | 可以輸入帳號密碼，錯誤時會寫原因 |\n| 傳送訊息 | 進行中 | 還差 C:\\demo\\very\\long\\path\\to\\file\\message.ts |\n\n`
   + Array.from({ length: 14 }, (_, i) => `${i + 1}. 第 ${i + 1} 個步驟：整理資料並確認畫面沒有跑版。`).join('\n') + '\n\n```\nnode --test next/test --a-very-long-option-name-that-does-not-fit-the-column\n```'
 
-async function turn({ text, uuid: sent }) {
+async function turn({ text: raw, uuid: sent }) {
+  // as the real one: a leading reminder is written down as a block of its own
+  const parts = /^(<system-reminder>[\s\S]*?<\/system-reminder>\n)([\s\S]*)$/.exec(raw)
+  const text = parts ? parts[2] : raw
   busy = true
   aborted = false
   lifecycle(sent, 'started')
@@ -77,7 +80,7 @@ async function turn({ text, uuid: sent }) {
     synthetic('這一則是重送的')
     return finish(sent)
   }
-  record({ type: 'user', uuid: sent, origin: { kind: 'human' }, message: { role: 'user', content: text } })
+  record({ type: 'user', uuid: sent, origin: { kind: 'human' }, message: { role: 'user', content: parts ? [{ type: 'text', text: parts[1] }, { type: 'text', text }] : raw } })
   await sleep(pause)
   if (/死掉/.test(text)) {
     // gone while something it started still holds its output open

@@ -1,5 +1,6 @@
 // Markdown to DOM. parse() is pure (also run by the tests); render() only uses createElement and textContent.
 // The input is untrusted text: raw HTML stays text, images are never loaded, links are http(s) only.
+// A link or image that names a picture file is marked with its target, for images.js to make pressable.
 const MAX_DEPTH = 20, MAX_NODES = 8000, MAX_COLS = 64, MAX_CELLS = 4000, URL_MAX = 2000
 // a block longer than SPLIT is laid out in pieces of about PART (one huge block takes seconds)
 const SPLIT = 6000, WHOLE = 100000, PART = 2000
@@ -7,6 +8,7 @@ const SPLIT = 6000, WHOLE = 100000, PART = 2000
 /* ---------- inline ---------- */
 
 const SPECIAL = /[\\`*_~[\]!h]/g
+const PICTURE = /\.(?:png|jpe?g|gif|webp|bmp)$/i
 const BARE = /https?:\/\/[!#-&(-;=?-_a-~]+/y // ASCII only, so text right after an address is not swallowed
 const ESCAPABLE = '*_`[]#+-!|~<>'
 const SPACE = /\s/, PUNCT = /[\p{P}\p{S}]/u, CJK = /[\u2E80-\u9FFF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/, WORD = /[A-Za-z0-9]/
@@ -142,8 +144,9 @@ function inline(s, ctx) {
       const dest = s[j] === ']' ? destination(s, j + 1) : null
       if (dest) {
         const alt = s.slice(i + 2, j).trim()
-        buf += alt ? `〔圖片：${alt}〕` : '〔圖片〕'
-        ctx.nodes++
+        const words = alt ? `〔圖片：${alt}〕` : '〔圖片〕'
+        if (ctx.files && PICTURE.test(dest.url) && !/^https?:/i.test(dest.url)) add({ t: 'file', url: dest.url, c: [words], d: 1 })
+        else { buf += words; ctx.nodes++ }
         i = dest.end
       } else { buf += '!'; i++ }
     } else if (c === '[') {
@@ -162,6 +165,7 @@ function inline(s, ctx) {
       drop(open.at)
       brackets.length = 0 // no link inside a link
       if (href && d <= MAX_DEPTH) add({ t: 'link', href, c: kids.length ? kids : [dest.url], d })
+      else if (ctx.files && !href && d <= MAX_DEPTH && PICTURE.test(dest.url)) add({ t: 'file', url: dest.url, c: kids, d })
       else for (const k of kids) out.push(k)
       i = dest.end
     } else if (c === 'h') {
@@ -372,8 +376,8 @@ function blocks(lines, ctx, depth) {
 }
 
 // `rich` is true when there is a table or a code block
-export function parse(text) {
-  const ctx = { nodes: 0, cells: 0, rich: false }
+export function parse(text, { files = false } = {}) {
+  const ctx = { nodes: 0, cells: 0, rich: false, files }
   const lines = String(text ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n').split('\n')
   return { blocks: blocks(lines, ctx, 0), rich: ctx.rich }
 }
@@ -431,6 +435,11 @@ function spans(box, list, linked) {
   for (const item of list) {
     if (typeof item === 'string') box.append(item)
     else if (item.t === 'code') box.append(textNode('code', item.text))
+    else if (item.t === 'file') {
+      const span = node('span')
+      span.dataset.file = item.url
+      box.append(spans(span, item.c, linked))
+    }
     else if (item.t === 'link' && linked) spans(box, item.c, true)
     else if (item.t === 'link') {
       const a = node('a')
@@ -576,7 +585,7 @@ function append(box, list, nested) {
 
 // Fills `box` with the formatted text; true when it holds a table or a code block.
 export function render(box, text) {
-  const parsed = parse(text), out = document.createDocumentFragment()
+  const parsed = parse(text, { files: true }), out = document.createDocumentFragment()
   append(out, parsed.blocks)
   box.replaceChildren(out)
   return parsed.rich

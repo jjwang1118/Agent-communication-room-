@@ -2,6 +2,7 @@
 // agent's conversation.
 import { el, button, setText, setAttr, setClass } from './dom.js'
 import { render as renderMarkdown } from './markdown.js'
+import { pictures } from './images.js'
 
 const NO_DETAIL = '讀不到這個動作的細節'
 
@@ -21,7 +22,7 @@ export function newRow() {
 
 // a long part shown whole, or folded again
 export function setFull(node, open) {
-  const more = node.lastElementChild
+  const more = node.querySelector(':scope > .more-full')
   node.classList.toggle('full', open)
   setText(more, open ? '收合內容' : '看完整內容')
   more.setAttribute('aria-expanded', open)
@@ -102,6 +103,7 @@ export function createActionRows({ alive, resize, arrive, find, measure, toggled
       renderMarkdown(body, section.text)
     } else body.textContent = section.text
     clip.append(body)
+    clip.hidden = !!section.images && !section.text // only pictures came back
     more.onclick = () => {
       const open = !mine.fold.full.has(key)
       if (open) mine.fold.full.add(key)
@@ -109,6 +111,7 @@ export function createActionRows({ alive, resize, arrive, find, measure, toggled
       resize(mine, node, () => setFull(node, open))
     }
     node.append(el('div', 'sec-name', section.label), clip, more)
+    if (section.images) node.append(pictures({ base: `${mine.base}/step/${i}`, epoch: mine.epoch, count: section.images }))
     setFull(node, mine.fold.full.has(key))
     return node
   }
@@ -142,7 +145,8 @@ export function createActionRows({ alive, resize, arrive, find, measure, toggled
     panel.state = 'ok'
     const waiting = box.running ? '還在執行…' : step.res?.k === 'int' ? '中斷' : '沒有完成'
     entry.data.sections.forEach((section, at) => {
-      const current = panel.children[at], sig = JSON.stringify(section) + (section.pending ? waiting : '')
+      // pictures are asked for by epoch, so a new one draws them again
+      const current = panel.children[at], sig = JSON.stringify(section) + (section.pending ? waiting : '') + (section.images ? mine.epoch : '')
       if (current?.sig === sig) return
       const node = createSection(mine, i, at, section, waiting)
       node.sig = sig

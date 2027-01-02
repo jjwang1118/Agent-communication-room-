@@ -205,6 +205,29 @@ canvas.flights{position:fixed;inset:0;width:100%;height:100%;pointer-events:none
 /* a long open message can be closed from anywhere in it */
 .full .more-full{position:sticky;bottom:6px;z-index:1}
 .md{overflow-wrap:anywhere;color:var(--ink);display:flow-root}
+/* pictures: every place is the same size before and after loading, so nothing below moves */
+.pics{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;margin-top:8px;font-weight:400}
+.pic{margin:0;width:200px;max-width:100%}
+.pic-open{display:flex;align-items:flex-start;width:100%;height:120px;min-height:0;padding:0;border:0;border-radius:8px}
+.pic.loading .pic-open{border:1px solid var(--line)}
+.pic img{display:block;max-width:100%;max-height:120px;border:1px solid var(--line);border-radius:8px}
+.pic.loading img{opacity:0;width:100%;height:100%}
+.pic-open:hover:not(:disabled) img{border-color:var(--violet)}
+.pic-open:focus-visible{outline:0}
+.pic-open:focus-visible img{outline:2px solid var(--teal);outline-offset:1px}
+.pic figcaption{display:flex;font-size:13px;line-height:18px;height:18px;color:var(--dim);white-space:pre}
+.pic figcaption span:first-child{overflow:hidden;text-overflow:ellipsis}
+.pic figcaption span:last-child{flex:none;max-width:100%;overflow:hidden}
+.pic.bad{width:100%}
+.pic.bad p{margin:0;font-size:13px;color:var(--dim);overflow-wrap:anywhere}
+.more-pics{align-self:center;min-height:32px;font-size:14px;color:var(--teal)}
+.pic-link{cursor:pointer;text-decoration:underline;text-decoration-color:var(--teal);text-underline-offset:3px}
+.lightbox{position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;gap:8px;padding:10px 12px;background:rgb(0 0 0/.88)}
+.lightbox-top{display:flex;align-items:center;gap:12px}
+.lightbox-name{flex:1;text-align:center;padding-left:56px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.lightbox-close{flex:none;width:44px;padding:0;background:var(--panel)}
+.lightbox-stage{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center}
+.lightbox-stage img{max-width:100%;max-height:100%}
 .md p,.md .text{white-space:pre-wrap}
 /* very long blocks come in pieces; only the ones on screen are laid out */
 .md .part{display:block;content-visibility:auto;contain-intrinsic-size:auto 600px}
