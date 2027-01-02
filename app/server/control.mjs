@@ -8,7 +8,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { findClaude } from './claude-path.mjs'
 import { folderKey } from './sessions.mjs'
 import { readJson, writeJson } from './settings.mjs'
-import { rulesFile } from './tasks.mjs'
+import { remind } from './tasks.mjs'
 import { toolArgs } from './transcript.mjs'
 import { plainTool } from '../web/plain-tool.js'
 import { otherCommands, parseCommand, knownCommand } from '../web/command-list.js'
@@ -55,9 +55,8 @@ export function killTree(child, spawn) {
   } else child.kill()
 }
 
-// `rules` is a file of instructions about the project's list, for a project that has one
-export const claudeArgs = (id, rules) => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-  '--permission-prompt-tool', 'stdio', '--include-partial-messages', '--resume', id, ...rules ? ['--append-system-prompt-file', rules] : []]
+export const claudeArgs = id => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+  '--permission-prompt-tool', 'stdio', '--include-partial-messages', '--resume', id]
 
 const str = value => typeof value === 'string' ? value : ''
 const clip = (value, max = DETAIL) => value.length > max ? `${value.slice(0, max)}\n…（內容太長，後面沒有顯示）` : value
@@ -638,7 +637,10 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
       if (r.unswitched !== unswitched) throw new Refused(r.stopped || WHY.unswitched)
       if (entry.state !== 'opening') return
       if (!p || r.proc !== p || p.ending || p.gone) continue
-      write(p, { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '', uuid: entry.uuid })
+      // The reminder about the project's list is only in what is written, never in what the page is shown.
+      // A command would stop being one with anything in front of it.
+      const said = parseCommand(content) ? content : remind(session(r.id)?.folder ?? '', content)
+      write(p, { type: 'user', message: { role: 'user', content: said }, parent_tool_use_id: null, session_id: '', uuid: entry.uuid })
       entry.state = r.running ? 'queued' : 'sent'
       return
     }
@@ -660,7 +662,7 @@ export function createControl({ store, dir, claude, spawn = nodeSpawn, env = pro
     if (closed || frozen) throw new Refused(WHY.updating)
     let child
     try {
-      child = spawn(program.command, [...program.args, ...claudeArgs(r.id, rulesFile(cwd))], { cwd, env: cleanEnv(env), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+      child = spawn(program.command, [...program.args, ...claudeArgs(r.id)], { cwd, env: cleanEnv(env), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
     } catch { throw new Refused(WHY.start) }
     if (child.pid) own.add(child.pid)
     let exit

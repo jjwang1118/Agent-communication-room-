@@ -11,6 +11,9 @@ export const RULES_FILE = fileURLToPath(new URL('./task-rules.md', import.meta.u
 export const FILE_MAX = 64 * 1024
 const DIRS = ['todo', 'plan', 'done'], ID = /^\d{8}-\d{4}-[A-Za-z0-9-]{1,40}$/
 const READ_MAX = 500, TITLE_MAX = 200, NOTE_MAX = 2000
+const BODY = { what: '做什麼', why: '為什麼', how: '怎麼做' }
+// of one thing, sent to the page
+const BODY_SHOWN = 4000, RECORDS_SHOWN = 100, RECORD_SHOWN = 500
 // of the app's own record: confirmed ids, removed things, projects, and characters in all
 const CONFIRMED_MAX = 5000, REMOVED_MAX = 50, PROJECTS_MAX = 30, STORE_MAX = 2 * 1024 * 1024
 
@@ -25,6 +28,7 @@ export const WHY = {
   gone: '這件事已經不在了',
   long: '名稱最長 200 字，不能是空的',
   note: '要改的地方不能是空的，最長 2000 字',
+  body: '說明三段合起來最長 2000 字',
   big: '這個檔案太大，不能修改',
   undo: '已經不能復原了',
   encoding: '這個檔案不是 UTF-8 的文字，看不懂，不能修改',
@@ -93,8 +97,48 @@ function open(folder) {
 export function ours(folder) {
   try { return open(folder).exists } catch { return false }
 }
-// what a takeover of a session in this folder is given on top of its own instructions
-export const rulesFile = folder => ours(folder) ? RULES_FILE : null
+
+/* ---------- putting a file in place ---------- */
+
+function temp(file, text) {
+  const name = `${file}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
+  try { fs.writeFileSync(name, text, { flag: 'wx' }) } catch (error) { remove(name); throw error }
+  return name
+}
+const remove = file => { try { fs.unlinkSync(file) } catch {} }
+function rename(from, to) {
+  for (let tries = 0; ; tries++) {
+    try { return fs.renameSync(from, to) } catch (error) {
+      // a virus scanner or the agent holds it for a moment
+      if (tries >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15)
+    }
+  }
+}
+function swap(from, to) {
+  try { rename(from, to) } catch (error) { remove(from); throw error }
+}
+// the rules in the project follow the program's; one that is not text is left as it is
+function renew(root, badReadme) {
+  const rules = rulesText(), readme = path.join(root, FOLDER, 'README.md')
+  if (!badReadme && fs.readFileSync(readme, 'utf8').replace(/\r\n/g, '\n') !== rules) swap(temp(readme, rules), readme)
+}
+
+/* ---------- what goes along with a message ---------- */
+
+// Said with every message: a taken over session is not given instructions any other way.
+const REMINDER = `<system-reminder>
+這個專案的清單在 agent-console/（操作台自動附上這段提醒）。依使用者的意思判斷：之後要做就只加入清單、不動手；現在要做就先加入再做；執行清單上的事，先讀那個檔案；只是問問題或討論，不動清單。寫法照 agent-console/README.md。
+</system-reminder>`
+
+// `content` is text or a list of blocks; it stays as it is where there is no list
+export function remind(folder, content) {
+  let found
+  try { found = open(folder) } catch { return content }
+  if (!found.exists) return content
+  try { renew(found.root, found.badReadme) } catch {} // the message goes all the same
+  return typeof content === 'string' ? `${REMINDER}\n${content}` : [{ type: 'text', text: `${REMINDER}\n` }, ...content]
+}
 // the list's own files are not among the files a conversation changed
 export function isListFile(folder, file) {
   const rel = path.relative(path.join(folder, FOLDER), file).replaceAll('\\', '/')
@@ -102,6 +146,41 @@ export function isListFile(folder, file) {
 }
 
 /* ---------- the text of one thing ---------- */
+
+const STEP = /^[-*]\s*\[\s*([xX]?)\s*\]\s*(.*?)\s*$/, HEADING = /^##(?!#)/
+const LABEL = /^(做什麼|為什麼|怎麼做)\s*[:：][ \t]*(.*)$/
+// a line of the explanation that would be read as something else is written with a \ before it
+const MARKED = /^\\*(?:\s*(?:#|[-*]\s*\[|---)|(?:做什麼|為什麼|怎麼做)\s*[:：])/
+const unmarked = line => line[0] === '\\' && MARKED.test(line) ? line.slice(1) : line
+const trimmed = lines => lines.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd()
+
+// `lines` are those between the name and the steps; without one of the three openings it is 做什麼
+function readBody(lines) {
+  const parts = { what: [], why: [], how: [] }
+  let at = 'what'
+  for (const line of lines) {
+    const label = LABEL.exec(line)
+    if (!label) parts[at].push(unmarked(line))
+    else {
+      at = Object.keys(BODY).find(key => BODY[key] === label[1])
+      parts[at].push(label[2])
+    }
+  }
+  return Object.fromEntries(Object.entries(parts).map(([key, value]) => [key, trimmed(value)]))
+}
+const bodyLines = body => Object.entries(BODY).filter(([key]) => body[key])
+  .flatMap(([key, label]) => body[key].split('\n').map((line, i) => !i ? `${label}：${line}` : MARKED.test(line) ? `\\${line}` : line))
+const bodyEnd = (lines, title) => {
+  const at = lines.findIndex((l, i) => i > title && (HEADING.test(l) || STEP.test(bare(l))))
+  return at < 0 ? lines.length : at
+}
+const recordOf = line => {
+  const text = /^[-*]\s+(.*)$/.exec(line)?.[1]
+  if (text === undefined) return null
+  const timed = /^(\d{4}-\d\d-\d\d \d\d:\d\d)\s+(.*)$/.exec(text)
+  const real = timed && !Number.isNaN(Date.parse(timed[1].replace(' ', 'T')))
+  return { at: real ? timed[1] : '', text: (real ? timed[2] : text).slice(0, RECORD_SHOWN) }
+}
 
 export function parse(text) {
   if (text.includes('\0')) return null
@@ -118,18 +197,20 @@ export function parse(text) {
   }
   while (at < lines.length && !/^#\s+\S/.test(lines[at])) at++
   if (at === lines.length) return null
-  const title = lines[at].replace(/^#\s+/, '').trim().slice(0, 1000), steps = [], sections = {}
+  const title = lines[at].replace(/^#\s+/, '').trim().slice(0, 1000), steps = [], sections = {}, above = []
   let name = ''
   for (const line of lines.slice(at + 1)) {
-    const head = /^##(?!#)\s*(.*?)\s*$/.exec(line), step = !name && /^[-*]\s*\[\s*([xX]?)\s*\]\s*(.*?)\s*$/.exec(line)
+    const head = /^##(?!#)\s*(.*?)\s*$/.exec(line), step = !name && STEP.exec(line)
     if (head) name = head[1]
     else if (step) steps.push({ done: !!step[1], text: step[2].slice(0, 300) })
+    else if (!name) { if (!steps.length) above.push(line) }
     else if (line.trim()) (sections[name] ??= []).push(line.trim())
   }
   const section = key => (sections[key] ?? []).join(' ').slice(0, 500)
   const said = section('提議'), kind = /^(刪除|現在做|移回\s*PLAN)\s*[:：]\s*(.*)$/i.exec(said)
   const proposal = !said ? null : kind ? { kind: { 刪除: 'delete', 現在做: 'now' }[kind[1]] ?? 'back', text: kind[2] } : { kind: '', text: said }
-  return { meta, title, steps, result: section('結果').replace(/^可以試\s*[:：]\s*/, ''), proposal }
+  const records = (sections['紀錄'] ?? []).map(recordOf).filter(Boolean)
+  return { meta, title, body: readBody(above), steps, records, result: section('結果').replace(/^可以試\s*[:：]\s*/, ''), proposal }
 }
 
 const eolOf = text => text.includes('\r\n') ? '\r\n' : '\n'
@@ -169,12 +250,71 @@ export function addStep(text, step) {
   let end = lines.findIndex((l, i) => i > title && /^##(?!#)/.test(l))
   if (end < 0) end = lines.length
   let at = -1
-  for (let i = title + 1; i < end; i++) if (/^[-*]\s*\[/.test(lines[i])) at = i
+  for (let i = title + 1; i < end; i++) if (STEP.test(bare(lines[i]))) at = i
   const first = at < 0
   if (first) for (at = end - 1; at > title && !bare(lines[at]).trim();) at--
   if (!lines[at].endsWith('\n')) lines[at] += eol
   lines.splice(at + 1, 0, ...first ? [eol] : [], `- [ ] ${step}${eol}`)
   return lines.join('')
+}
+
+// the parts of the explanation that changed, where they are; null when it is all written anew
+function setParts(lines, title, end, eol, body) {
+  const keys = Object.keys(BODY), found = {}
+  let key = 'what', some = false
+  for (let i = title + 1; i < end; i++) {
+    const line = bare(lines[i]), label = LABEL.exec(line)
+    if (label) {
+      key = keys.find(k => BODY[k] === label[1])
+      if (found[key]) return null
+    }
+    if (!line.trim()) continue
+    some = true
+    found[key] = { from: found[key]?.from ?? i, to: i + 1 }
+  }
+  if (!some || keys.every(k => !body[k])) return null
+  const before = readBody(lines.slice(title + 1, end).map(bare)), last = Math.max(...Object.values(found).map(f => f.to)), swaps = []
+  for (const key of keys) {
+    if (body[key] === before[key]) continue
+    const later = Object.keys(found).filter(k => keys.indexOf(k) > keys.indexOf(key)).map(k => found[k].from)
+    const at = later.length ? Math.min(...later) : last
+    swaps.push({ ...found[key] ?? { from: at, to: at }, said: bodyLines({ [key]: body[key] }).map(line => line + eol) })
+  }
+  if (!lines[last - 1].endsWith('\n')) lines[last - 1] += eol
+  for (const { from, to, said } of swaps.reverse().sort((a, b) => b.from - a.from || b.to - a.to)) lines.splice(from, to - from, ...said)
+  return lines.join('')
+}
+
+// the explanation, between the name and what comes after it
+export function setBody(text, body) {
+  const lines = split(text), eol = eolOf(text), title = titleAt(lines)
+  if (title < 0) return text
+  const end = bodyEnd(lines, title), kept = setParts([...lines], title, end, eol, body)
+  if (kept !== null) return kept
+  const said = bodyLines(body).map(line => line + eol)
+  if (!lines[title].endsWith('\n')) lines[title] += eol
+  const after = end < lines.length ? [eol] : []
+  lines.splice(title + 1, end - title - 1, ...said.length ? [eol, ...said, ...after] : after)
+  return lines.join('')
+}
+
+// one more line at the end of 紀錄; left out when the file has no room for it
+export function addRecord(text, line) {
+  const lines = split(text), eol = eolOf(text), title = titleAt(lines)
+  const ended = i => { if (!lines[i].endsWith('\n')) lines[i] += eol }
+  const head = lines.findIndex((l, i) => i > title && /^##(?!#)\s*紀錄\s*$/.test(bare(l)))
+  let at = head
+  if (head < 0) {
+    for (at = lines.length - 1; at > 0 && !bare(lines[at]).trim();) at--
+    ended(at)
+    lines.splice(at + 1, lines.length, eol, `## 紀錄${eol}`, line + eol)
+  } else {
+    for (let i = head + 1; i < lines.length && !HEADING.test(lines[i]); i++) if (bare(lines[i]).trim()) at = i
+    ended(at)
+    lines.splice(at + 1, 0, line + eol)
+  }
+  const out = lines.join('')
+  return Buffer.byteLength(out) > FILE_MAX ? text : out
 }
 
 export function dropSection(text, name) {
@@ -190,6 +330,20 @@ const two = n => String(n).padStart(2, '0')
 const minute = (d = new Date()) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 const mark = text => setMeta(text, 'changed', `you ${minute()}`)
 const oneLine = value => typeof value === 'string' ? value.replace(/[\s\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim() : ''
+
+// what you write, as it can be written: lines kept, other control characters not
+const manyLines = value => value.replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim()
+// the parts of `given` that are there, laid over `before`
+function bodyWith(given, before = { what: '', why: '', how: '' }) {
+  const body = { ...before }, yours = {}, size = parts => [...Object.values(parts).join('')].length
+  for (const key of Object.keys(BODY)) if (typeof given?.[key] === 'string') body[key] = yours[key] = manyLines(given[key])
+  // where the agent wrote too much already, only what you write counts
+  if (size(size(before) > NOTE_MAX ? yours : body) > NOTE_MAX) stop(WHY.body, 400)
+  return body
+}
+const noted = (text, what) => addRecord(text, `- ${minute()} ${what}`)
+// when it was added: the name of the file says
+const addedAt = id => new Date(+id.slice(0, 4), id.slice(4, 6) - 1, +id.slice(6, 8), +id.slice(9, 11), +id.slice(11, 13)).getTime()
 
 const stateOf = item => {
   const state = (item.meta.state ?? '').toLowerCase()
@@ -300,8 +454,12 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
         if (failure) failure.sha ??= now // it could not be read when it failed
         if (failure && failure.sha !== now) failures.delete(name)
         const sent = flights.get(name)?.state, error = failures.get(name)?.reason
-        const changed = /(\d{4}-\d\d-\d\d \d\d:\d\d)/.exec(found.meta.changed ?? '')?.[1]
-        out.items.push({ id, group, title: found.title, steps: found.steps, result: found.result, proposal: found.proposal,
+        // when it was finished: what you pressed, else the last change
+        const finished = found.records.findLast(r => r.at && /^使用者(按「可以」|直接完成)/.test(r.text))?.at
+        const changed = finished ?? /(\d{4}-\d\d-\d\d \d\d:\d\d)/.exec(found.meta.changed ?? '')?.[1]
+        const body = Object.fromEntries(Object.entries(found.body).map(([k, v]) => [k, v.slice(0, BODY_SHOWN)]))
+        out.items.push({ id, group, title: found.title, body, records: found.records.slice(-RECORDS_SHOWN), added: addedAt(id),
+          steps: found.steps, result: found.result, proposal: found.proposal,
           by: ['you', 'agent'].includes(found.meta.by) ? found.meta.by : '',
           changedBy: rec.mine[id] === sha(text) ? 'you' : 'agent', time: Math.round(mtime),
           ...(sub === 'done' && { date: Math.round(changed ? Date.parse(changed.replace(' ', 'T')) : mtime) }),
@@ -353,24 +511,6 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
 
   /* ---------- writing ---------- */
 
-  function temp(file, text) {
-    const name = `${file}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
-    try { fs.writeFileSync(name, text, { flag: 'wx' }) } catch (error) { remove(name); throw error }
-    return name
-  }
-  const remove = file => { try { fs.unlinkSync(file) } catch {} }
-  function rename(from, to) {
-    for (let tries = 0; ; tries++) {
-      try { return fs.renameSync(from, to) } catch (error) {
-        // a virus scanner or the agent holds it for a moment
-        if (tries >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15)
-      }
-    }
-  }
-  function swap(from, to) {
-    try { rename(from, to) } catch (error) { remove(from); throw error }
-  }
   // Out of the way under a name that is not read, so that it can come back without anything being written.
   function setAside(file) {
     const name = `${file}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`
@@ -446,7 +586,7 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
     stop(WHY.changed)
   }
   // to done/. A copy already there gives way to the one in todo/, and is kept for 復原.
-  function complete(rec, root, id) {
+  function complete(rec, root, id, said) {
     const original = current(root, 'todo', id)
     const file = where(root, 'done', id)
     let replaced = null, held = '', written
@@ -455,7 +595,7 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
       held = setAside(file)
     }
     try {
-      transfer(rec, root, 'todo', 'done', id, text => written = mark(setMeta(text, 'state', null)))
+      transfer(rec, root, 'todo', 'done', id, text => written = noted(mark(setMeta(text, 'state', null)), said))
     } catch (error) {
       if (held) putBack(held, file)
       throw error
@@ -478,7 +618,7 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
         try { fs.rmdirSync(base) } catch {}
         throw error
       }
-    } else if (!badReadme && fs.readFileSync(readme, 'utf8').replace(/\r\n/g, '\n') !== rules) swap(temp(readme, rules), readme)
+    } else renew(root, badReadme)
     for (const sub of DIRS) {
       fs.mkdirSync(path.join(base, sub), { recursive: true })
       if (check(root, FOLDER, sub)) stop(WHY.linked)
@@ -504,13 +644,14 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
       do { id = `${at}-${crypto.randomBytes(2).toString('hex').slice(0, 2)}` } while (taken.has(id))
       const orders = names(root, 'todo', []).map(other => parse(read(root, 'todo', other)?.text ?? '')).filter(Boolean).map(orderOf)
       const order = Math.floor(Math.max(0, ...orders.filter(n => n !== null))) + 10
-      create(rec, root, 'todo', id, `---\nstate: todo\norder: ${order}\nby: you\nchanged: you ${minute()}\n---\n# ${title}\n`)
+      const text = setBody(`---\nstate: todo\norder: ${order}\nby: you\nchanged: you ${minute()}\n---\n# ${title}\n`, bodyWith(body.body))
+      create(rec, root, 'todo', id, noted(text, '使用者新增'))
       return { id }
     },
     confirm(rec, root, key, body) {
       const id = idOf(body), { sub, item } = locate(root, id)
-      if (sub === 'todo') return stateOf(item) === 'check' ? complete(rec, root, id) : stop(WHY.changed)
-      rewrite(rec, root, 'done', id, mark)
+      if (sub === 'todo') return stateOf(item) === 'check' ? complete(rec, root, id, '使用者按「可以」') : stop(WHY.changed)
+      rewrite(rec, root, 'done', id, text => noted(mark(text), '使用者按「可以」'))
       list(rec.confirmed, id)
       rec.confirmed = rec.confirmed.slice(-CONFIRMED_MAX)
       drop(rec.moved, id)
@@ -519,7 +660,7 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
     // yours to say, whether or not it was started
     finish(rec, root, key, body) {
       const id = idOf(body), { sub, item } = locate(root, id)
-      return sub === 'todo' && stateOf(item) !== 'check' ? complete(rec, root, id) : stop(WHY.changed)
+      return sub === 'todo' && stateOf(item) !== 'check' ? complete(rec, root, id, '使用者直接完成') : stop(WHY.changed)
     },
     // with a copy in both folders, it is the thing that goes, so both do
     delete(rec, root, key, body) {
@@ -542,11 +683,11 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
     // all of it or nothing: when this throws, the same 復原 can be pressed again
     undo(rec, root, key, body, held) {
       if (!held || held.token !== body.token) stop(WHY.undo)
-      const { kind, id, from } = held, restore = snapshot(rec, id)
+      const { kind, id, from } = held, restore = snapshot(rec, id), back = text => noted(text, '使用者按「復原」')
       if (kind === 'delete') {
         const made = []
         try {
-          for (const [sub, text] of [[from, held.text], ...held.other === null ? [] : [['done', held.other]]]) {
+          for (const [sub, text] of [[from, back(held.text)], ...held.other === null ? [] : [['done', held.other]]]) {
             create(rec, root, sub, id, text)
             made.push(where(root, sub, id))
           }
@@ -561,7 +702,10 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
       if (from === 'todo') {
         // back to what it was; what has been written into it since stays, in the state it had
         const { original, written, replaced } = held, state = parse(original)?.meta.state ?? null
-        const earlier = now => now === written ? original : mark(setMeta(now, 'state', state))
+        // the records are only added to: the one of finishing stays, also when nothing else was written since
+        // (none when the file had no room for it)
+        const finished = written.match(/^- .*使用者(?:按「可以」|直接完成)/gm)?.at(-1)
+        const earlier = now => back(now !== written ? mark(setMeta(now, 'state', state)) : finished ? addRecord(original, finished) : original)
         if (replaced === null) transfer(rec, root, 'done', 'todo', id, earlier)
         else {
           // the copy that gave way goes back over the finished one, in one step
@@ -575,14 +719,18 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
           }
           kept()
         }
-      }
+      } else rewrite(rec, root, 'done', id, text => back(mark(text)))
       drop(rec.confirmed, id)
     },
     edit(rec, root, key, body) {
-      const id = idOf(body), title = oneLine(body.title)
-      if (!title || [...title].length > TITLE_MAX) stop(WHY.long, 400)
+      // only what you changed comes; the rest stays as it is by now
+      const id = idOf(body), title = body.title === undefined ? null : oneLine(body.title)
+      if (title !== null && (!title || [...title].length > TITLE_MAX)) stop(WHY.long, 400)
       const { sub } = locate(root, id)
-      rewrite(rec, root, sub, id, text => mark(setTitle(text, title)))
+      rewrite(rec, root, sub, id, text => {
+        const next = title === null ? text : setTitle(text, title)
+        return mark(body.body ? setBody(next, bodyWith(body.body, parse(next)?.body)) : next)
+      })
     },
     keep(rec, root, key, body) {
       const id = idOf(body), { sub } = locate(root, id)
@@ -668,8 +816,8 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
     const done = () => { if (flights.get(name) === flight) flights.delete(name) }
     return {
       text: change
-        ? `清單上的這件事要改：「${item.title}」\n要改的地方：${note}\n檔案：${FOLDER}/todo/${id}.md\n操作台會把它改回進行中，並把要改的地方加成一個新步驟（檔案裡還沒有時，請你照做）。請照 ${FOLDER}/README.md 更新清單。`
-        : `請${what === 'start' ? '開始' : '接著'}做清單上的這件事：「${item.title}」\n檔案：${FOLDER}/${sub}/${id}.md\n請照 ${FOLDER}/README.md 更新清單：動手前標成進行中並列出步驟，每做完一步就打勾，做完寫「結果」，標成等我確認。`,
+        ? `清單上的這件事要改：「${item.title}」\n要改的地方：${note}\n檔案：${FOLDER}/todo/${id}.md\n請先讀裡面的說明和紀錄。操作台會把它改回進行中，並把要改的地方加成一個新步驟（檔案裡還沒有時，請你照做）。請照 ${FOLDER}/README.md 更新清單。`
+        : `請${what === 'start' ? '開始' : '接著'}做清單上的這件事：「${item.title}」\n檔案：${FOLDER}/${sub}/${id}.md\n請先讀裡面的說明和紀錄。請照 ${FOLDER}/README.md 更新清單：動手前標成進行中並列出步驟，每做完一步就打勾，做完寫「結果」，標成等我確認。`,
       write() {
         if (!change) return
         const made = writing(change)
@@ -701,7 +849,7 @@ export function createTasks({ dir, beforeSwap = () => {} }) {
     undos.delete(key)
     const root = prepare(folder), rec = record(key, root), now = locate(root, id), from = now.sub, mine = rec.mine[id]
     let written
-    const change = text => written = mark(addStep(setMeta(text, 'state', 'doing'), note))
+    const change = text => written = noted(mark(addStep(setMeta(text, 'state', 'doing'), note)), `使用者要改：${note}`)
     if (from === 'todo') rewrite(rec, root, 'todo', id, change)
     else transfer(rec, root, 'done', 'todo', id, change)
     drop(rec.confirmed, id)

@@ -193,6 +193,7 @@ export function createStore({ claudeDir, lookup = lookupStartTimes, isAlive = pi
   const trackers = new Map() // session id -> its subagents, most recently used last
   const folders = new Map() // folder key -> { exists, checked }
   let live = new Map() // session id -> session json of a running process
+  let since = new Map() // session id -> when it was opened, the earliest of its processes
   let hidden = new Set() // ids only known from spare or parked processes
   let counts = new Map() // session id -> running subagents
   let ready = false, broken = false, listed = false, checkedAll = 0
@@ -217,14 +218,16 @@ export function createStore({ claudeDir, lookup = lookupStartTimes, isAlive = pi
     if (sweep) checkedAll = Date.now()
     // the list is built from what is known so far; the lookup settles the rest
     const apply = () => {
-      const next = new Map(), skipped = new Set()
+      const next = new Map(), skipped = new Set(), opened = new Map()
       for (const json of found) {
         if (matches.get(keyOf(json)) === false) continue
         if (json.spare || json.parkedJobId) { skipped.add(json.sessionId); continue }
         const other = next.get(json.sessionId)
         if (!other || (json.updatedAt || 0) > (other.updatedAt || 0)) next.set(json.sessionId, json)
+        opened.set(json.sessionId, Math.min(opened.get(json.sessionId) ?? Infinity, json.startedAt || 1))
       }
       live = next
+      since = opened
       hidden = new Set([...skipped].filter(id => !next.has(id)))
     }
     if (!due.length) { apply(); return {} }
@@ -269,7 +272,7 @@ export function createStore({ claudeDir, lookup = lookupStartTimes, isAlive = pi
 
   // the subagents of one session; the list and the subagent column share it, so their numbers agree
   function tracker(id) {
-    const held = trackers.get(id) ?? createTracker({ id, locate: () => bestRecords().get(id)?.file ?? null, live: () => live.has(id) })
+    const held = trackers.get(id) ?? createTracker({ id, locate: () => bestRecords().get(id)?.file ?? null, live: () => live.has(id) && since.get(id) })
     trackers.delete(id)
     trackers.set(id, held)
     let spare = trackers.size - live.size - 3

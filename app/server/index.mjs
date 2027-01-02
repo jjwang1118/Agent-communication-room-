@@ -338,7 +338,7 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
   async function taskAction(req, res, what) {
     const reply = (status, value) => send(res, status, JSON.stringify(value), 'application/json')
     let body
-    try { body = await readBody(req, 16384) } catch { return reply(400, { error: '內容的格式不對，或太大' }) }
+    try { body = await readBody(req, 32768) } catch { return reply(400, { error: '內容的格式不對，或太大' }) }
     const project = typeof body?.project === 'string' && projectOf(body.project)
     if (!project) return reply(404, { error: '找不到這個專案' })
     try {

@@ -354,7 +354,7 @@ export function createParser({ subagent = false, keep = KEEP, parent = '', onYou
       closeOpen('int', time)
       return void add('stop', time, {})
     }
-    if (!text && Array.isArray(content) && content.some(b => b?.type === 'image')) return userMessage('（圖片）', time)
+    if (!dropReminders(text).trim() && Array.isArray(content) && content.some(b => b?.type === 'image')) return userMessage('（圖片）', time)
     typed(text, time, false, kind === 'human')
   }
 

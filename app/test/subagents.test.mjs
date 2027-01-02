@@ -464,3 +464,22 @@ test('the model is found even when much was written after the last reply', async
   await tracker.refresh()
   assert.equal(tracker.list[0].model, 'claude-sonnet-5-6')
 })
+
+test('a subagent cut off when its session was closed is not running once that is open again', async () => {
+  const own = [task(0), bot(5, { type: 'text', text: 'x' })], main = [...dispatch(1, 'cut'), ...dispatch(1, 'again'), ...resume(30, 'again'), ...dispatch(40, 'new')]
+  const agents = [['cut', own], ['again', own], ['new', [task(40)]]]
+  const { by } = await states(main, agents, BASE + 20000)
+  assert.deepEqual([by.cut.state, by.cut.end, by.again.state, by.new.state], ['unfinished', BASE + 5000, 'running', 'running'])
+  assert.equal(statusOf({ state: 'unfinished' }).label, '已中斷')
+
+  // through the list of sessions, with two processes of one session: the one opened first counts
+  const claude = temp(), id = uuid(1)
+  writeTranscript(claude, 'p', id, main)
+  for (const [aid, rows] of agents) agent(folder(claude, id), aid, rows)
+  writeLive(claude, 1, { sessionId: id, cwd: 'C:\\demo', startedAt: BASE + 20000 })
+  const store = () => createStore({ claudeDir: claude, isAlive: () => true, lookup: async () => new Map() })
+  const count = async () => { const s = store(); await s.refresh(); return s.tracker(id).running }
+  assert.equal(await count(), 2)
+  writeLive(claude, 2, { sessionId: id, cwd: 'C:\\demo', startedAt: BASE + 2000 })
+  assert.equal(await count(), 3)
+})
