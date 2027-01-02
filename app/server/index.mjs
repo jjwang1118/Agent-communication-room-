@@ -9,6 +9,7 @@ import { createStore, folderKey, normalizeFolder } from './sessions.mjs'
 import { createSettings, dataDir, readJson, writeJson } from './settings.mjs'
 import { pickFolder } from './folder-dialog.mjs'
 import { createTranscripts } from './transcript.mjs'
+import { createImages } from './images.mjs'
 import { createSubagents } from './subagents.mjs'
 import { createGit } from './git.mjs'
 import { createControl, Refused } from './control.mjs'
@@ -22,8 +23,8 @@ import { carried } from './stream-carried.mjs'
 import { openInBrowser, webAddress } from './open-link.mjs'
 
 const WEB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web')
-const SESSION_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(events|steps|step\/(\d{1,9})(\/detail)?)$/i
-const SUBAGENT_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/agents\/(events|show|([\w-]{1,80})\/(steps|step\/(\d{1,9})(\/detail)?))$/i
+const SESSION_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(events|steps|step\/(\d{1,9})(\/detail|\/image\/(\d{1,3}|all))?)$/i
+const SUBAGENT_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/agents\/(events|show|([\w-]{1,80})\/(steps|step\/(\d{1,9})(\/detail|\/image\/(\d{1,3}|all))?))$/i
 const CONTROL_PATH = /^\/api\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(send|model|mode|answer|interrupt)$/i
 // bytes; a message of 100,000 characters can take four each, and some more when escaped
 const BODY_MAX = { send: 700000, model: 2000, mode: 200, answer: 100000, interrupt: 100 }
@@ -54,6 +55,7 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
   const store = createStore({ claudeDir, hidden: usageFolder(dir), ...storeOptions, onProgress: () => { pushTimer ??= setTimeout(push, 100) } })
   const transcripts = createTranscripts(store, { headers: HEADERS })
   const subagents = createSubagents(store, { headers: HEADERS })
+  const images = createImages()
   const dirty = new Set(), moving = new Map() // sessions whose chat changed; text still arriving
   let flushTimer = null
   // off unless asked for: it runs the real claude against the real account
@@ -374,10 +376,23 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     }
   }
 
+  // the `n`th picture of a step, or for `all` which of them are there; `found` says where it comes from, never the address
+  async function sendImage(res, id, found, n) {
+    if (found === 'stale') return send(res, 409)
+    const folder = found?.which.src ? store.snapshot().sessions.find(s => s.id === id)?.folder : ''
+    if (n === 'all') return found ? send(res, 200, JSON.stringify(await images.check(found.which, folder)), 'application/json') : send(res, 404)
+    let got = null
+    try { got = found && await images.load(found.which, Number(n), { file: found.file, subagent: found.subagent, folder }) } catch {}
+    if (got?.status !== 200) return send(res, got?.status ?? 404)
+    res.writeHead(200, { ...HEADERS, 'Content-Type': got.type, 'Content-Length': got.body.length })
+    res.end(got.body)
+  }
+
   // only ids in the current list are answered; the file comes from the store, never from the address
-  async function sessionData(req, res, id, what, step, detail, params) {
+  async function sessionData(req, res, id, what, step, detail, image, params) {
     if (!store.transcript(id)) return send(res, 404)
     if (what === 'events') return transcripts.stream(id, res, req.headers['last-event-id'] ?? params.get('after'))
+    if (image !== undefined) return sendImage(res, id, await transcripts.picture(id, Number(step), params.get('epoch')), image)
     if (step !== undefined) {
       const found = await transcripts[detail ? 'detail' : 'content'](id, Number(step), params.get('epoch'))
       if (found === 'stale') return send(res, 409)
@@ -388,9 +403,10 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
     send(res, 200, JSON.stringify(older), 'application/json')
   }
 
-  async function subagentData(res, id, what, agent, part, step, detail, params) {
+  async function subagentData(res, id, what, agent, part, step, detail, image, params) {
     if (!store.transcript(id) || what === 'show') return send(res, 404)
     if (what === 'events') return subagents.stream(id, res, params.get('show'), params.get('after'))
+    if (image !== undefined) return sendImage(res, id, await subagents.picture(id, agent, Number(step), params.get('epoch')), image)
     let found
     if (step !== undefined) found = await subagents[detail ? 'detail' : 'content'](id, agent, Number(step), params.get('epoch'))
     else found = await subagents.earlier(id, agent, Number(params.get('before')) || 0, params.get('epoch'))
@@ -520,9 +536,9 @@ export function createApp({ claudeDir, dir, pick = pickFolder, idleMs = 60000, g
       return send(res, status, JSON.stringify(body), 'application/json')
     }
     const agents = SUBAGENT_PATH.exec(pathname)
-    if (agents) return subagentData(res, agents[1], agents[2], agents[3], agents[4], agents[5], agents[6], new URLSearchParams(query))
+    if (agents) return subagentData(res, agents[1], agents[2], agents[3], agents[4], agents[5], agents[6], agents[7], new URLSearchParams(query))
     const session = SESSION_PATH.exec(pathname)
-    if (session) return sessionData(req, res, session[1], session[2], session[3], session[4], new URLSearchParams(query))
+    if (session) return sessionData(req, res, session[1], session[2], session[3], session[4], session[5], new URLSearchParams(query))
     const vendor = terminals.vendor(pathname)
     const file = vendor ? vendor.file : path.join(WEB, pathname === '/' ? 'index.html' : pathname)
     const type = vendor ? vendor.type : TYPES[path.extname(file)]

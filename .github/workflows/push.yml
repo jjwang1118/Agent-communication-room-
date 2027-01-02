@@ -64,6 +64,10 @@ jobs:
       - name: agents-user-talkroom
         if: ${{ !cancelled() }}
         run: node --test app/test/chat.test.mjs app/test/messages.test.mjs app/test/markdown.test.mjs
+      # 圖片都是測試自己產生的
+      - name: pictures
+        if: ${{ !cancelled() }}
+        run: node --test app/test/images.test.mjs
       # 在 playground 建立真的檔案來測，不會動到專案的程式
       - name: Doc-review
         if: ${{ !cancelled() }}

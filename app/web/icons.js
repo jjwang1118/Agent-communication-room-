@@ -17,6 +17,7 @@ const PATHS = {
   tuck: ['M3 5h18v14H3z', 'M3 15h18', 'M9 8.5l3 3 3-3'],
   left: ['M12 6l-6 6 6 6', 'M18 6l-6 6 6 6'],
   right: ['M6 6l6 6-6 6', 'M12 6l6 6-6 6'],
+  close: ['M6 6l12 12', 'M18 6L6 18'],
 }
 
 function icon(name) {

@@ -17,6 +17,7 @@ import { newFlightMemory, flightsFor, flightItems, forgetSteps } from './flight-
 import { addWriter } from './orbs.js'
 import { told } from './told.js'
 import { parseCommand } from './command-list.js'
+import { pictures } from './images.js'
 
 const TURNS = 20, TALL = 320, SHORT = 96, SECTION = 260
 let app, conn = '', input, chatPane, talkPane, composer, dock
@@ -371,8 +372,9 @@ function update(node, item, fresh) {
 
 function signature(item) {
   const whole = openOf(here.id).has(`${item.key}/full`)
-  if (item.type === 'me') return JSON.stringify([item.text, item.to?.name, item.state, item.reason, whole, here.full.has(item.step?.i)])
-  if (item.type === 'reply') return JSON.stringify([item.live?.text ?? item.step.text, !!item.live, item.t, whole, here.full.has(item.step?.i)])
+  const shown = item.step?.img && [here.epoch, item.step.img]
+  if (item.type === 'me') return JSON.stringify([item.text, item.to?.name, item.state, item.reason, whole, here.full.has(item.step?.i), shown])
+  if (item.type === 'reply') return JSON.stringify([item.live?.text ?? item.step.text, !!item.live, item.t, whole, here.full.has(item.step?.i), shown])
   return JSON.stringify([item.text, item.bad, whole])
 }
 
@@ -464,6 +466,16 @@ function folding(pane, key, text, step, short = false) {
   return [clip, more]
 }
 
+// the thumbnails of a message: kept while it is drawn again, so that they are not loaded again
+function picturesOf(node, step) {
+  const shown = step?.img ? `${here.epoch} ${step.i} ${JSON.stringify(step.img)}` : ''
+  if (node.shown !== shown) {
+    node.shown = shown
+    node.pics = shown ? pictures({ base: `/api/session/${here.id}/step/${step.i}`, epoch: here.epoch, list: step.img }) : null
+  }
+  return node.pics
+}
+
 // long ones fade out and get the button
 function measure(node) {
   const clip = node.querySelector('.msg-clip'), more = clip?.nextElementSibling
@@ -478,7 +490,7 @@ function measureSections(nodes) {
   const tall = nodes.map(node => node.querySelector('.clip').firstElementChild.offsetHeight > SECTION)
   nodes.forEach((node, n) => {
     node.classList.toggle('tall', tall[n])
-    node.lastElementChild.hidden = !tall[n]
+    node.querySelector(':scope > .more-full').hidden = !tall[n]
   })
 }
 
@@ -490,6 +502,11 @@ function fillMessage(node, item) {
   else if (mine) node.replaceChildren(bubble)
   else node.replaceChildren(el('p', 'who', clock(item.t)), bubble)
   bubble.append(...folding(chatPane, item.key, mine ? item.text : item.live?.text ?? item.step.text, item.step))
+  const pics = picturesOf(node, item.step)
+  if (pics) {
+    bubble.append(pics)
+    pics.link(bubble.querySelector('.md'))
+  }
   if (!mine) return
   const under = el('p', 'under')
   if (item.state === 'opening') under.textContent = '正在開啟 session…'

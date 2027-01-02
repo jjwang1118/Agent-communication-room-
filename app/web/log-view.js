@@ -5,6 +5,7 @@ import { stepRow, span, isLive, yourWords } from './plain-tool.js'
 import { groupTurns, buildEntries, turnSpan, clockLabel } from './log-groups.js'
 import { render as renderMarkdown, plainText, firstText } from './markdown.js'
 import { createActionRows, fillRow } from './action-rows.js'
+import { pictures } from './images.js'
 
 const KEEP = 2000, TALL = 260
 const TOO_LONG = '內容太長，後面沒有顯示'
@@ -215,7 +216,7 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
 
   const plains = new WeakMap() // step -> its words without markdown signs
   function plain(step) {
-    if (!plains.has(step)) plains.set(step, plainText(step.k === 'you' ? yourWords(step.text) : step.text))
+    if (!plains.has(step)) plains.set(step, plainText(step.k === 'you' ? yourWords(step.text) || (step.img ? '（圖片）' : '') : step.text))
     return plains.get(step)
   }
 
@@ -244,7 +245,8 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
     const step = entry.step, data = stepRow(step, 0, false).message
     // under an open turn title the speaker is already named
     if (step.k === 'you') data.who = sub && mine.flat ? mine.speaker : ''
-    const sig = `${data.who}\n${data.cut}\n${data.text}`
+    const shown = step.img ? `${mine.epoch}\n${JSON.stringify(step.img)}` : ''
+    const sig = `${data.who}\n${data.cut}\n${shown}\n${data.text}`
     if (node.sig === sig) return false
     node.sig = sig
     setClass(node, `msg-row ${step.k}`)
@@ -257,6 +259,12 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
     node.replaceChildren(...data.who ? [el('div', 'who', data.who)] : [], clip, more)
     // the rest is not here (the page was reloaded in between): start folded
     if (data.cut && !kept) mine.fold.full.delete(step.i)
+    // the thumbnails already there are put back, not loaded again
+    if (node.shown !== shown) {
+      node.shown = shown
+      node.pics = shown ? pictures({ base: `${mine.base}/step/${step.i}`, epoch: mine.epoch, list: step.img }) : null
+    }
+    if (node.pics) node.append(node.pics)
     node.words = data.text
     node.drawn = undefined
     showFull(node, mine.fold.full.has(step.i), kept)
@@ -265,11 +273,12 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
 
   // open: `kept` is the whole text of a cut message; closed: what came with the steps
   function showFull(node, open, kept) {
-    const more = node.lastElementChild, text = open && kept ? (node.classList.contains('you') ? yourWords(kept.text) : kept.text) : node.words
+    const more = node.querySelector(':scope > .more-full'), text = open && kept ? (node.classList.contains('you') ? yourWords(kept.text) : kept.text) : node.words
     if (node.drawn !== text) {
       const body = node.querySelector('.md')
       renderMarkdown(body, text)
       if (open && kept?.over) body.append(el('p', 'log-note', TOO_LONG))
+      node.pics?.link(body)
       node.drawn = text
     }
     node.classList.toggle('full', open)
@@ -289,7 +298,7 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
   }
 
   async function toggleFull(mine, node, step, cut) {
-    const { full } = mine.fold, more = node.lastElementChild
+    const { full } = mine.fold, more = node.querySelector(':scope > .more-full')
     if (node.busy) return
     if (full.has(step.i)) {
       full.delete(step.i)
@@ -323,7 +332,7 @@ export function createLog({ label, status, onChange, sub = false, foldable = tru
     })
     nodes.forEach((node, i) => {
       node.classList.toggle('tall', tall[i])
-      node.lastElementChild.hidden = !(node.always || tall[i])
+      node.querySelector(':scope > .more-full').hidden = !(node.always || tall[i])
     })
   }
 

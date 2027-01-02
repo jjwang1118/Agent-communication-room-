@@ -365,6 +365,12 @@ export function createSubagents(store, { headers, pollMs = 500 } = {}) {
       const reader = await open(id, agentId, epoch)
       return reader && reader !== 'stale' ? reader.parser.content(i) : reader
     },
+    async picture(id, agentId, i, epoch) {
+      const reader = await open(id, agentId, epoch)
+      if (!reader || reader === 'stale') return reader
+      const which = reader.parser.picture(i)
+      return which && reader.path ? { which, file: reader.path, subagent: true } : null
+    },
     async detail(id, agentId, i, epoch) {
       const reader = await open(id, agentId, epoch)
       if (!reader || reader === 'stale') return reader
